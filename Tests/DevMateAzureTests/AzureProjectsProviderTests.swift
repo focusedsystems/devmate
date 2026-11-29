@@ -143,3 +143,15 @@ import Testing
         #expect(provider.vocabulary.plan == "Iteration")
     }
 }
+
+@Suite struct AzureQuotingTests {
+    @Test func everyApostropheInAProjectNameIsDoubled() {
+        #expect(AzureProjectsProvider.quoted("Widgets") == "'Widgets'")
+        #expect(AzureProjectsProvider.quoted("O'Brien") == "'O''Brien'")
+        for mark in ["\u{301}", "\u{FE0F}", "\u{338}", "\u{200D}"] {
+            let text = AzureProjectsProvider.quoted("a'\(mark)b")
+            #expect(text == "'a''\(mark)b'")
+            #expect(text.unicodeScalars.filter { $0 == "'" }.count == 4)
+        }
+    }
+}

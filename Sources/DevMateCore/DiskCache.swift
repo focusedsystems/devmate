@@ -22,7 +22,7 @@ public struct DiskCache: Sendable {
 
     /// One path component, so a key can never leave the cache folder.
     static func isSafeName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\")
+        !name.isEmpty && name != "." && name != ".." && !name.containsScalar("/") && !name.containsScalar("\\")
             && !name.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
     }
 

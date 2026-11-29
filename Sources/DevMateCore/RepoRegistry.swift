@@ -342,6 +342,6 @@ public final class RegistryRepoSource: @unchecked Sendable {
     }
 
     static func isSafeFileName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+        !name.isEmpty && name != "." && name != ".." && !name.containsScalar("/") && !name.containsScalar("\0")
     }
 }

@@ -143,7 +143,7 @@ public struct GitWorkingCopy: Sendable {
         if name == nil { name = await configValues("remote.pushDefault").last }
         if name == nil { name = await configValues("branch.\(branch).remote").last }
         let remote = name ?? "origin"
-        guard !remote.isEmpty, !remote.hasPrefix("-"), remote != ".", !remote.contains("/"), !remote.contains(":"),
+        guard !remote.isEmpty, !remote.hasScalarPrefix("-"), remote != ".", !remote.containsScalar("/"), !remote.containsScalar(":"),
               await !configValues("remote.\(remote).url").isEmpty else {
             throw RepoError.invalidArgument("'\(remote)' is not a configured remote.")
         }
@@ -173,7 +173,7 @@ public struct GitWorkingCopy: Sendable {
         if shouldCreate {
             var args = ["switch", "-c", name]
             if let startPoint {
-                guard !startPoint.isEmpty, !startPoint.hasPrefix("-") else {
+                guard !startPoint.isEmpty, !startPoint.hasScalarPrefix("-") else {
                     throw RepoError.invalidArgument("'\(startPoint)' is not a valid start point.")
                 }
                 args.append(startPoint)
@@ -550,7 +550,7 @@ public struct GitWorkingCopy: Sendable {
     }
 
     private func validateRefName(_ name: String) throws {
-        guard !name.isEmpty, !name.hasPrefix("-"), !name.contains(" "), !name.contains(".."), !name.hasSuffix("/") else {
+        guard !name.isEmpty, !name.hasScalarPrefix("-"), !name.contains(" "), !name.contains(".."), !name.hasSuffix("/") else {
             throw RepoError.invalidArgument("'\(name)' is not a valid branch name.")
         }
     }
