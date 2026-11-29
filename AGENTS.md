@@ -35,6 +35,9 @@ request, run:
 swift build && swift test && python3 scripts/zone_check.py
 ```
 
-Land changes through a pull request; main is never pushed directly. Apps follow
-main through their own `devmate-sync` workflow, so a breaking API change needs
-the matching change in each app.
+Land changes through a pull request; main is never pushed directly. AgentsMate
+also pins DevMate by revision, and SwiftPM does not resolve two. So a change
+reaches an app that uses both in this order: merge here, move AgentsMate's
+DevMate pin, then move both of the app's pins together. Never move only the
+DevMate pin in such an app. A breaking API change needs the matching change in
+AgentsMate, if it uses that API, and in each app.
