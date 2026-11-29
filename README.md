@@ -23,9 +23,9 @@ Pin a revision of `main`:
 .package(url: "https://github.com/focusedsystems/devmate.git", revision: "<commit>")
 ```
 
-To follow `main`, copy `templates/devmate-sync.yml` to the app's
-`.github/workflows/` and set `APP_PRODUCT`. It moves the pin only after the app
-builds and its tests pass against the new revision.
+SwiftPM does not resolve two different revisions of one package. If another
+package the app uses also pins DevMate by revision, pin the same revision in the
+app, and move both pins together.
 
 ## Projects
 
