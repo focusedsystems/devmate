@@ -10,27 +10,25 @@ public struct DevelopmentView: View {
     @ObservedObject private var model: DevelopmentModel
     private let onRefresh: (() -> Void)?
     private let showsNavigation: Bool
+    private let controls: DevMateControlsPlacement
 
     /// The lists read themselves again every two minutes and when the window
     /// becomes key, and the view has no refresh button. `onRefresh` replaces
     /// that read, for an app that refreshes more than this tab.
     /// `showsNavigation: false` leaves out the segment bar, for an app that
     /// supplies its own control and sets `model.segment` itself.
-    public init(model: DevelopmentModel, onRefresh: (() -> Void)? = nil, showsNavigation: Bool = true) {
+    /// `controls: .pane` moves every control, the search field and the app's
+    /// `slots.toolbar` out of the window's toolbar into a header in the view.
+    public init(model: DevelopmentModel, onRefresh: (() -> Void)? = nil, showsNavigation: Bool = true,
+                controls: DevMateControlsPlacement = .windowToolbar) {
         self.model = model
         self.onRefresh = onRefresh
         self.showsNavigation = showsNavigation
+        self.controls = controls
     }
 
     public var body: some View {
-        content
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .actionErrorBanner($model.actionError)
-            .toolbar { toolbar }
-            .searchable(text: $model.search, placement: .toolbar, prompt: searchPrompt)
-            .onSubmit(of: .search) {
-                if model.segment == .repos { RepoWorkspaceView.submitSearch(model.search, model: model.repos) }
-            }
+        placed
             .onAppear { model.load() }
             .onChange(of: model.segment) { _, segment in model.load(segment) }
             .task { await keepFresh() }
@@ -40,6 +38,42 @@ public struct DevelopmentView: View {
                 refresh(olderThan: 30)
             }
     }
+
+    @ViewBuilder
+    private var placed: some View {
+        switch controls {
+        case .windowToolbar:
+            pane
+                .toolbar { toolbar }
+                .searchable(text: $model.search, placement: .toolbar, prompt: searchPrompt)
+                .onSubmit(of: .search) { submitSearch() }
+        case .pane:
+            VStack(spacing: 0) {
+                PaneHeader(search: $model.search, prompt: searchPrompt, onSubmit: submitSearch) {
+                    if showsNavigation {
+                        PaneSegmentPicker(selection: $model.segment, segments: model.segments)
+                    }
+                } actions: {
+                    if filtersByRepo { paneRepoFilter }
+                    if model.segment == .repos { DevelopmentGraphsButton() }
+                    model.slots.toolbar()
+                }
+                pane
+            }
+        }
+    }
+
+    private var pane: some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .actionErrorBanner($model.actionError)
+    }
+
+    private func submitSearch() {
+        if model.segment == .repos { RepoWorkspaceView.submitSearch(model.search, model: model.repos) }
+    }
+
+    private var filtersByRepo: Bool { [.commits, .pipelines, .pullRequests].contains(model.segment) }
 
     private func refresh(olderThan age: TimeInterval) {
         if let onRefresh { onRefresh() } else { model.refreshIfOlder(than: age) }
@@ -83,7 +117,7 @@ public struct DevelopmentView: View {
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            if [.commits, .pipelines, .pullRequests].contains(model.segment) { repoFilterMenu }
+            if filtersByRepo { repoFilterMenu }
             if model.segment == .repos { DevelopmentGraphsButton() }
             model.slots.toolbar()
         }
@@ -91,17 +125,30 @@ public struct DevelopmentView: View {
 
     private var repoFilterMenu: some View {
         Menu {
-            Picker("Repository", selection: $model.repoFilter) {
-                Text("All Repositories").tag(String?.none)
-                Divider()
-                ForEach(model.hostedRepos) { Text($0.remote ?? $0.name).tag(Optional($0.id)) }
-            }
-            .pickerStyle(.inline)
+            repoPicker.pickerStyle(.inline)
         } label: {
             Label(model.hostedRepos.first { $0.id == model.repoFilter }?.name ?? "All Repositories",
                   systemImage: "line.3.horizontal.decrease.circle")
         }
         .help("Show one repository or all")
+    }
+
+    /// In the header the pop-up button names the repository it shows.
+    private var paneRepoFilter: some View {
+        repoPicker
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .frame(minWidth: 90, maxWidth: 190)
+            .help("Show one repository or all")
+            .accessibilityLabel("Repository")
+    }
+
+    private var repoPicker: some View {
+        Picker("Repository", selection: $model.repoFilter) {
+            Text("All Repositories").tag(String?.none)
+            Divider()
+            ForEach(model.hostedRepos) { Text($0.remote ?? $0.name).tag(Optional($0.id)) }
+        }
     }
 }
 

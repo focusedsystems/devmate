@@ -8,12 +8,16 @@ struct GlassSearchField: NSViewRepresentable {
     @Binding var text: String
     let prompt: String
     var controlSize: NSControl.ControlSize = .small
+    /// Called for Return. Nil leaves Return to the field.
+    var onSubmit: (() -> Void)?
+    /// Whether Command-F puts the cursor in this field.
+    var takesFind = false
     var onClear: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
+        let field = FindableSearchField()
         field.delegate = context.coordinator
         field.target = context.coordinator
         field.action = #selector(Coordinator.fieldAction(_:))
@@ -27,6 +31,7 @@ struct GlassSearchField: NSViewRepresentable {
 
     func updateNSView(_ field: NSSearchField, context: Context) {
         context.coordinator.parent = self
+        (field as? FindableSearchField)?.takesFind = takesFind
         field.placeholderString = prompt
         field.controlSize = controlSize
         field.font = .systemFont(ofSize: NSFont.systemFontSize(for: controlSize))
@@ -55,6 +60,11 @@ struct GlassSearchField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if selector == #selector(NSResponder.insertNewline(_:)), let submit = parent?.onSubmit {
+                parent?.text = control.stringValue
+                submit()
+                return true
+            }
             guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
             control.stringValue = ""
             parent?.text = ""
