@@ -117,7 +117,7 @@ extension AzureProjectsProvider {
                              "System.Tags", "System.IterationPath", "System.CreatedDate", "System.ChangedDate",
                              "System.CreatedBy", "System.TeamProject", "Microsoft.VSTS.Common.ClosedDate"]
 
-    static func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "''") + "'" }
+    static func quoted(_ text: String) -> String { "'" + text.doublingSingleQuotes + "'" }
 
     static func itemsQuery(project: String) -> String {
         "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = \(quoted(project)) "

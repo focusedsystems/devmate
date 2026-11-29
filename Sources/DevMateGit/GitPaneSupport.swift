@@ -1,3 +1,4 @@
+import DevMateCore
 import Foundation
 
 // The data side of the Repos workspace's git pane, ported from MunkiStudio
@@ -370,7 +371,7 @@ extension GitWorkingCopy {
 
     public func tag(_ name: String, at sha: String, message: String?) async throws {
         try validateRevision(sha)
-        guard !name.isEmpty, !name.hasPrefix("-"), !name.contains(" ") else {
+        guard !name.isEmpty, !name.hasScalarPrefix("-"), !name.contains(" ") else {
             throw RepoError.invalidArgument("'\(name)' is not a valid tag name.")
         }
         if let message, !message.isEmpty {
@@ -383,7 +384,7 @@ extension GitWorkingCopy {
     /// Creates a branch at `sha` without switching to it.
     public func createBranch(_ name: String, at sha: String) async throws {
         try validateRevision(sha)
-        guard !name.isEmpty, !name.hasPrefix("-"), !name.contains(" "), !name.contains("..") else {
+        guard !name.isEmpty, !name.hasScalarPrefix("-"), !name.contains(" "), !name.contains("..") else {
             throw RepoError.invalidArgument("'\(name)' is not a valid branch name.")
         }
         _ = try await run(["branch", name, sha])
@@ -415,7 +416,7 @@ extension GitWorkingCopy {
     }
 
     private func validateRevision(_ sha: String) throws {
-        guard !sha.isEmpty, !sha.hasPrefix("-"), sha.allSatisfy({ $0.isHexDigit }) else {
+        guard !sha.isEmpty, !sha.hasScalarPrefix("-"), sha.allSatisfy({ $0.isHexDigit }) else {
             throw RepoError.invalidArgument("'\(sha)' is not a commit hash.")
         }
     }

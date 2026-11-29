@@ -1,3 +1,4 @@
+import DevMateCore
 import Foundation
 
 // MARK: - Raw history
@@ -88,7 +89,7 @@ extension GitWorkingCopy {
         if let since { args.append("--since=@\(Int(since.timeIntervalSince1970))") }
         if let until { args.append("--until=@\(Int(until.timeIntervalSince1970))") }
         if let ref {
-            guard !ref.hasPrefix("-") else { throw RepoError.invalidArgument("'\(ref)' is not a valid ref.") }
+            guard !ref.hasScalarPrefix("-") else { throw RepoError.invalidArgument("'\(ref)' is not a valid ref.") }
             args.append(ref)
         }
         let result = await git(args, extraEnvironment: ["GIT_OPTIONAL_LOCKS": "0"],

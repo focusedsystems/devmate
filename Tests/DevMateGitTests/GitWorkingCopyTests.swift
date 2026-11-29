@@ -41,6 +41,20 @@ final class GitWorkingCopyTests: XCTestCase {
         return result.output
     }
 
+    func testOptionLookalikesBehindAMarkAreRefused() async throws {
+        let sha = try shell("git", "rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        for mark in ["\u{301}", "\u{FE0F}", "\u{338}"] {
+            for bad in ["-\(mark)x", "--\(mark)x"] {
+                do { try await copy.tag(bad, at: sha, message: nil); XCTFail("tag accepted") } catch let error as RepoError {
+                    guard case .invalidArgument = error else { return XCTFail("wrong error \(error)") }
+                }
+                do { try await copy.createBranch(bad, at: sha); XCTFail("branch accepted") } catch let error as RepoError {
+                    guard case .invalidArgument = error else { return XCTFail("wrong error \(error)") }
+                }
+            }
+        }
+    }
+
     func testStatusStageAndUnstage() async throws {
         try write("a.txt", "two\n")
         try write("new.txt", "new\n")
@@ -730,3 +744,4 @@ final class GitWorkingCopyTests: XCTestCase {
         XCTAssertEqual(WithheldDiff.filter(text, withheld: .none).text, text)
     }
 }
+
