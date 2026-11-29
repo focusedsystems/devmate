@@ -7,14 +7,75 @@ import SwiftUI
 /// uses the provider's words.
 public struct ProjectsView: View {
     @ObservedObject var model: ProjectsModel
+    private let controls: DevMateControlsPlacement
 
     /// The items read themselves again every minute and when the window
-    /// becomes key, so the view has no refresh button.
-    public init(model: ProjectsModel) {
+    /// becomes key, so the view has no refresh button. `controls: .pane`
+    /// moves New and the search field out of the window's toolbar into a
+    /// header in the view.
+    public init(model: ProjectsModel, controls: DevMateControlsPlacement = .windowToolbar) {
         self.model = model
+        self.controls = controls
     }
 
     public var body: some View {
+        placed
+            .onAppear { model.load() }
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(60))
+                    guard !Task.isCancelled, NSApp.isActive else { continue }
+                    model.refreshIfOlder(than: 45)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                guard (note.object as? NSWindow)?.isVisible == true else { return }
+                model.refreshIfOlder(than: 20)
+            }
+            .sheet(isPresented: $model.showingNewItem) {
+                WorkItemEditorSheet(model: model, mode: .create(container: model.newItemContainer))
+            }
+            .sheet(isPresented: $model.editingItem) {
+                if let item = model.detail { WorkItemEditorSheet(model: model, mode: .edit(item)) }
+            }
+    }
+
+    @ViewBuilder
+    private var placed: some View {
+        switch controls {
+        case .windowToolbar:
+            pane
+                .toolbar {
+                    ToolbarItemGroup(placement: .primaryAction) { newButton }
+                }
+                .searchable(text: $model.query.search, placement: .toolbar, prompt: searchPrompt)
+        case .pane:
+            VStack(spacing: 0) {
+                PaneHeader(search: $model.query.search, prompt: searchPrompt) {
+                    EmptyView()
+                } actions: {
+                    newButton
+                }
+                pane
+            }
+        }
+    }
+
+    private var searchPrompt: String { "Filter \(model.vocabulary.itemNoun.lowercased())s" }
+
+    @ViewBuilder
+    private var newButton: some View {
+        if model.features.contains(.create) {
+            Button {
+                model.showingNewItem = true
+            } label: {
+                Label("New \(model.vocabulary.itemNoun)", systemImage: "square.and.pencil")
+            }
+            .help("New \(model.vocabulary.itemNoun) (⌘N)")
+        }
+    }
+
+    private var pane: some View {
         VStack(spacing: 0) {
             ProjectsErrorBanner(message: $model.actionError)
             MoveFailureBanner(model: model)
@@ -36,38 +97,6 @@ public struct ProjectsView: View {
             } trailing: {
                 WorkItemDetailView(model: model)
             }
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if model.features.contains(.create) {
-                    Button {
-                        model.showingNewItem = true
-                    } label: {
-                        Label("New \(model.vocabulary.itemNoun)", systemImage: "square.and.pencil")
-                    }
-                    .help("New \(model.vocabulary.itemNoun) (⌘N)")
-                }
-            }
-        }
-        .searchable(text: $model.query.search, placement: .toolbar,
-                    prompt: "Filter \(model.vocabulary.itemNoun.lowercased())s")
-        .onAppear { model.load() }
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                guard !Task.isCancelled, NSApp.isActive else { continue }
-                model.refreshIfOlder(than: 45)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
-            guard (note.object as? NSWindow)?.isVisible == true else { return }
-            model.refreshIfOlder(than: 20)
-        }
-        .sheet(isPresented: $model.showingNewItem) {
-            WorkItemEditorSheet(model: model, mode: .create(container: model.newItemContainer))
-        }
-        .sheet(isPresented: $model.editingItem) {
-            if let item = model.detail { WorkItemEditorSheet(model: model, mode: .edit(item)) }
         }
     }
 }

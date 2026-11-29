@@ -81,6 +81,16 @@ to exclude them, so a withheld file is never listed, shown, searched, counted,
 stashed or committed from the app. A host's diff that cannot be read with
 certainty is held back whole.
 
+### Controls in the view
+
+By default both views put their controls and search field in the window's
+toolbar. An app whose toolbar has its own search, or a centred control, can
+pass `controls: .pane` to `DevelopmentView` and `ProjectsView`. Everything,
+including `slots.toolbar`, then moves to a header in the view, and DevMate adds
+nothing to the window's toolbar. `showsNavigation: false` still leaves out the
+Development view picker. Command-F puts the cursor in the header's search field
+unless a text editor, terminal or other custom view has the keyboard.
+
 ## Run view
 
 Opening a run in Pipelines shows its stages, jobs and steps in a sidebar and
