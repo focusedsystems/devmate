@@ -19,7 +19,7 @@ final class WorktreeRemovalCheckTests: XCTestCase {
         try git(repo, "switch", "-q", "-C", "main")
         try git(repo, "config", "user.email", "person@example.com")
         try git(repo, "config", "user.name", "Example Person")
-        try write(repo, ".gitignore", ".env\n.build/\n")
+        try write(repo, ".gitignore", ".env\n.build/\nPackage.resolved\n")
         try write(repo, "a.txt", "one\n")
         try git(repo, "add", ".")
         try git(repo, "commit", "-q", "-m", "First")
@@ -55,8 +55,10 @@ final class WorktreeRemovalCheckTests: XCTestCase {
     }
 
     private func check(_ folder: URL, merged: MergedHeads = .known([]), inUse: FoldersInUse = .known([]),
+                       references: FolderReferences = .known([]),
                        options: WorktreeRemovalCheck.Options? = nil) async throws -> WorktreeRemovalCheck {
-        let all = try await WorktreeRemovalCheck.inspectAll(clone: clone, merged: merged, inUse: inUse, options: options ?? later)
+        let all = try await WorktreeRemovalCheck.inspectAll(clone: clone, merged: merged, inUse: inUse,
+                                                              references: references, options: options ?? later)
         return try XCTUnwrap(all.first { $0.path == folder.path })
     }
 
@@ -106,6 +108,7 @@ final class WorktreeRemovalCheckTests: XCTestCase {
         let folder = try addWorktree("files")
         try FileManager.default.createDirectory(at: folder.appendingPathComponent(".build"), withIntermediateDirectories: true)
         try write(folder, ".build/out", "x")
+        try write(folder, "Package.resolved", "{}")
         let built = try await check(folder)
         XCTAssertTrue(built.isRemovable, "\(built.keep)")
 
@@ -155,13 +158,13 @@ final class WorktreeRemovalCheckTests: XCTestCase {
         try git(folder, "commit", "-q", "-am", "Left behind")
         try git(folder, "checkout", "-q", "--detach", "origin/main")
         let result = try await check(folder)
-        XCTAssertEqual(reasons(result), [.commitsOnlyHere])
+        XCTAssertEqual(reasons(result), [.detachedOnDefault, .commitsOnlyHere])
     }
 
     func testMainWorktreeIsNotListed() async throws {
         let folder = try addWorktree("linked")
         let fromLinked = try await WorktreeRemovalCheck.inspectAll(clone: GitWorkingCopy(path: folder.path), merged: .known([]),
-                                                                  inUse: .known([]), options: later)
+                                                                  inUse: .known([]), references: .known([]), options: later)
         XCTAssertEqual(fromLinked.map(\.path), [folder.path])
     }
 
@@ -179,13 +182,15 @@ final class WorktreeRemovalCheckTests: XCTestCase {
 
         for busy in [FoldersInUse.known([folder.path]), .unavailable("no answer")] {
             do {
-                try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([head]), options: later) { busy }
+                try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([head]), references: .known([]),
+                                                      options: later) { busy }
                 XCTFail("Removed while in use")
             } catch {}
             XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
         }
 
-        try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([head]), options: later) { .known([]) }
+        try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([head]), references: .known([]),
+                                                      options: later) { .known([]) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
         XCTAssertEqual(try git(repo, "rev-parse", "refs/heads/done"), head)
     }
@@ -197,10 +202,140 @@ final class WorktreeRemovalCheckTests: XCTestCase {
         try git(folder, "commit", "-q", "-am", "New work")
         let head = try git(folder, "rev-parse", "HEAD")
         do {
-            try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([head]), options: later) { .known([]) }
+            try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([head]), references: .known([]),
+                                                      options: later) { .known([]) }
             XCTFail("Removed a worktree that moved")
         } catch {}
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testDoubtGoesToReviewAndUseIsKept() async throws {
+        let done = try addWorktree("finished")
+        let finished = try await check(done)
+        XCTAssertEqual(finished.outcome, .remove)
+        let failed = try await check(done, inUse: .unavailable("no answer"))
+        XCTAssertEqual(failed.outcome, .review)
+        let used = try await check(done, inUse: .known([done.path]))
+        XCTAssertEqual(used.outcome, .keep)
+        let recent = try await check(done, options: .init())
+        XCTAssertEqual(recent.outcome, .keep)
+
+        let unmerged = try await check(addWorktree("unmerged", commit: true))
+        XCTAssertEqual(unmerged.outcome, .review)
+        let unknown = try await check(addWorktree("unknown", commit: true), merged: .unavailable("signed out"))
+        XCTAssertEqual(unknown.outcome, .review)
+        try write(done, ".env", "x")
+        let ignored = try await check(done)
+        XCTAssertEqual(ignored.outcome, .review)
+        let both = try await check(done, inUse: .known([done.path]))
+        XCTAssertEqual(both.mainFinding?.reason, .inUse)
+    }
+
+    func testAddSetsNoUpstreamAndMoveRefusesAWorktreeInUse() async throws {
+        let first = base.appendingPathComponent("first").path
+        let second = base.appendingPathComponent("second").path
+        try await clone.addWorktree(at: first, newBranch: "topic", startPoint: "origin/main")
+        XCTAssertEqual(try git(repo, "for-each-ref", "--format=%(upstream)", "refs/heads/topic"), "")
+
+        for busy in [FoldersInUse.known([first + "/Sources"]), .unavailable("no answer")] {
+            do {
+                try await clone.moveWorktree(from: first, to: second, inUse: busy)
+                XCTFail("Moved while in use")
+            } catch {}
+        }
+        try await clone.moveWorktree(from: first, to: second, inUse: .known([]))
+        let paths = try await clone.listWorktrees().map(\.path)
+        XCTAssertEqual(paths, [repo.path, second])
+
+        for (branch, start) in [("-x", "main"), ("a..b", "main"), ("fine", "--detach")] {
+            do {
+                try await clone.addWorktree(at: first, newBranch: branch, startPoint: start)
+                XCTFail("Accepted \(branch) from \(start)")
+            } catch {}
+        }
+    }
+
+    func testAFolderAJobNamesIsKeptHoweverThePathIsWritten() async throws {
+        let folder = try addWorktree("runner")
+        let key = folder.path.split(separator: "/").suffix(2).joined(separator: "/")
+        for text in [folder.path, "exec \"$HOME/\(key)/run.sh\"", "r=$REPO/\(key); git -C \"$r\" fetch", "\(key)-old \(key)"] {
+            let result = try await check(folder, references: .known([text]))
+            XCTAssertEqual(reasons(result), [.referenced], text)
+            XCTAssertEqual(result.outcome, .keep)
+        }
+        let other = try await check(folder, references: .known([folder.path + "-old/run.sh"]))
+        XCTAssertEqual(other.outcome, .remove)
+        let failed = try await check(folder, references: .unavailable("no access"))
+        XCTAssertEqual(failed.outcome, .review)
+
+        let reviewed = try await check(folder)
+        do {
+            try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([]), references: .known([folder.path]),
+                                                  options: later) { .known([]) }
+            XCTFail("Removed a folder a job names")
+        } catch {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testADetachedCheckoutOfTheDefaultBranchIsForReview() async throws {
+        let folder = base.appendingPathComponent("runtime")
+        try git(repo, "worktree", "add", "-q", "--detach", folder.path, "origin/main")
+        let result = try await check(folder)
+        XCTAssertEqual(reasons(result), [.detachedOnDefault])
+        XCTAssertEqual(result.outcome, .review)
+    }
+
+    func testReferencesComeFromJobsTheirScriptsAndLinks() throws {
+        let jobs = base.appendingPathComponent("jobs"), links = base.appendingPathComponent("links")
+        for folder in [jobs, links] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try write(base, "start.sh", "cd \"$REPO/.worktrees/from-script\"\n")
+        let job: [String: Any] = ["ProgramArguments": ["/bin/sh", base.path + "/start.sh"],
+                                  "EnvironmentVariables": ["ROOT": "~/widget/.worktrees/from-job"]]
+        try PropertyListSerialization.data(fromPropertyList: job, format: .binary, options: 0)
+            .write(to: jobs.appendingPathComponent("job.plist"))
+        try FileManager.default.createSymbolicLink(atPath: links.path + "/tool",
+                                                   withDestinationPath: "/tmp/widget/.worktrees/from-link/tool")
+        guard case .known(let texts) = FolderReferences.read(jobs: [jobs.path, base.path + "/absent"], links: [links.path]) else {
+            return XCTFail("Could not read the references")
+        }
+        for name in ["from-script", "from-job", "from-link"] {
+            XCTAssertTrue(FolderReferences.name("/tmp/widget/.worktrees/" + name, in: texts), name)
+        }
+        XCTAssertFalse(FolderReferences.name("/tmp/widget/.worktrees/other", in: texts))
+
+        try write(jobs, "broken.plist", "not a property list")
+        guard case .unavailable = FolderReferences.read(jobs: [jobs.path], links: []) else {
+            return XCTFail("An unreadable job was skipped")
+        }
+    }
+
+    func testOnlyThisClonesWorktreeFoldersCanBeOpened() async throws {
+        let folder = try addWorktree("real")
+        let opened = await clone.verifiedWorktreeFolder(folder.path)
+        XCTAssertEqual(opened?.path, folder.path)
+        let link = base.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        let resolved = await clone.verifiedWorktreeFolder(link.path)
+        XCTAssertEqual(resolved?.path, folder.path)
+
+        let script = base.appendingPathComponent("run.command")
+        try write(base, "run.command", "true\n")
+        let scriptLink = base.appendingPathComponent("script-link")
+        try FileManager.default.createSymbolicLink(at: scriptLink, withDestinationURL: script)
+        let app = try addWorktree("Example.app")
+        let other = base.appendingPathComponent("other")
+        try git(base, "clone", "-q", "remote.git", "other")
+        let inside = folder.appendingPathComponent("inside")
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+        for path in [script, scriptLink, app, other, inside, base.appendingPathComponent("absent")] {
+            let refused = await clone.verifiedWorktreeFolder(path.path)
+            XCTAssertNil(refused, path.lastPathComponent)
+        }
+        try git(repo, "worktree", "lock", folder.path)
+        try FileManager.default.removeItem(at: folder)
+        try write(base, "real", "true\n")
+        let replaced = await clone.verifiedWorktreeFolder(folder.path)
+        XCTAssertNil(replaced)
     }
 
     func testProcessListMustIncludeThisProcess() async throws {

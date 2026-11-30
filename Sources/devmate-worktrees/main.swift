@@ -7,14 +7,30 @@ import Foundation
 let usage = """
 usage: devmate-worktrees [--json] [--remove] <clone>...
 
-Reports each linked worktree and why it would be kept. --remove removes the
-ones with no reason to stay, checking each again first. It never forces and
-never deletes a branch. --json cannot be used with --remove.
+Sorts linked worktrees into remove (proved finished), review (not sure, so a
+person decides) and keep (in use, recently used or locked). --remove removes
+the first group, checking each again first. One that fails that check goes to
+review. It never forces and never deletes a branch.
 """
+
+struct Row: Encodable {
+    enum Result: String, Encodable { case remove, review, keep, removed }
+
+    var result: Result
+    var check: WorktreeRemovalCheck
+    /// Why a worktree that looked finished was not removed.
+    var problem: String?
+
+    var detail: String {
+        if let problem { return problem }
+        if result == .removed { return check.branch.map { "kept branch \($0)" } ?? "was detached at \(check.head ?? "")" }
+        return check.keep.isEmpty ? check.proof?.rawValue ?? "" : check.keep.map(\.detail).joined(separator: "; ")
+    }
+}
 
 struct Report: Encodable {
     var clone: String
-    var worktrees: [WorktreeRemovalCheck]
+    var worktrees: [Row]
     /// Why the clone could not be checked.
     var problem: String?
 }
@@ -53,7 +69,7 @@ for argument in CommandLine.arguments.dropFirst() {
         paths.append(argument)
     }
 }
-guard !paths.isEmpty, !(json && remove) else { fail(usage); exit(64) }
+guard !paths.isEmpty else { fail(usage); exit(64) }
 
 var failed = false
 var reports: [Report] = []
@@ -70,25 +86,22 @@ for path in paths {
         if !json { fail("\(clone.path): \(text(error))") }
         continue
     }
-    reports.append(Report(clone: clone.path, worktrees: checks))
-    if json { continue }
+    var rows: [Row] = []
     for check in checks {
-        guard check.isRemovable else {
-            print("keep\t\(check.path)\t\(check.keep.map(\.detail).joined(separator: "; "))")
-            continue
+        var row = Row(result: Row.Result(rawValue: check.outcome.rawValue) ?? .review, check: check)
+        if remove, check.outcome == .remove {
+            do {
+                try await WorktreeRemovalCheck.remove(check, clone: clone, merged: merged)
+                row.result = .removed
+            } catch {
+                row.result = .review
+                row.problem = text(error)
+            }
         }
-        guard remove else {
-            print("removable\t\(check.path)\t\(check.proof?.rawValue ?? "")")
-            continue
-        }
-        do {
-            try await WorktreeRemovalCheck.remove(check, clone: clone, merged: merged)
-            print("removed\t\(check.path)\t\(check.branch.map { "kept branch \($0)" } ?? "was detached at \(check.head ?? "")")")
-        } catch {
-            failed = true
-            print("keep\t\(check.path)\t\(text(error))")
-        }
+        rows.append(row)
+        if !json { print("\(row.result.rawValue)\t\(check.path)\t\(row.detail)") }
     }
+    reports.append(Report(clone: clone.path, worktrees: rows))
 }
 if json {
     let encoder = JSONEncoder()
