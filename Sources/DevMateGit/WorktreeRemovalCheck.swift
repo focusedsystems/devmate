@@ -60,6 +60,11 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
     public enum Reason: String, Codable, Sendable {
         case mainWorktree, locked, missing, uncommitted, hiddenChanges, ignoredFiles, submodules
         case operationInProgress, notMerged, commitsOnlyHere, inUse, recentlyUsed
+        /// A launchd job, a script it starts or a command link names it.
+        case referenced
+        /// Detached at a commit in the default branch. It may be a checkout
+        /// something runs from, so it is not proof of a finished task.
+        case detachedOnDefault
         /// A check could not run.
         case unknown
     }
@@ -106,7 +111,8 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
         /// Nothing says it is in use or wanted, but it is not proved finished.
         /// A person decides.
         case review
-        /// In use, recently used, locked, or the main worktree.
+        /// In use, recently used, locked, named by a job or command link, or
+        /// the main worktree.
         case keep
     }
 
@@ -121,7 +127,7 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
     public var mainFinding: Finding? { settledFinding ?? keep.first }
 
     private var settledFinding: Finding? {
-        keep.first { [.mainWorktree, .locked, .inUse, .recentlyUsed].contains($0.reason) }
+        keep.first { [.mainWorktree, .locked, .inUse, .referenced, .recentlyUsed].contains($0.reason) }
     }
 
     // MARK: Inspecting
@@ -129,26 +135,27 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
     /// Checks every linked worktree of `clone`. Throws when git cannot list
     /// them, so a failure never looks like a clone with none.
     public static func inspectAll(clone: GitWorkingCopy, merged: MergedHeads, inUse: FoldersInUse,
-                                  options: Options = Options()) async throws -> [WorktreeRemovalCheck] {
+                                  references: FolderReferences = .current(), options: Options = Options()) async throws -> [WorktreeRemovalCheck] {
         var checks: [WorktreeRemovalCheck] = []
         // git lists the main worktree first.
         for worktree in try await clone.listWorktrees().dropFirst() {
-            checks.append(await inspect(worktree, clone: clone, merged: merged, inUse: inUse, options: options))
+            checks.append(await inspect(worktree, clone: clone, merged: merged, inUse: inUse, references: references,
+                                        options: options))
         }
         return checks
     }
 
     /// Checks the one linked worktree at `path`.
     public static func inspect(path: String, clone: GitWorkingCopy, merged: MergedHeads, inUse: FoldersInUse,
-                               options: Options = Options()) async throws -> WorktreeRemovalCheck {
+                               references: FolderReferences = .current(), options: Options = Options()) async throws -> WorktreeRemovalCheck {
         guard let worktree = try await clone.listWorktrees().dropFirst().first(where: { $0.path == path }) else {
             throw RepoError.invalidArgument("\(path) is not a linked worktree.")
         }
-        return await inspect(worktree, clone: clone, merged: merged, inUse: inUse, options: options)
+        return await inspect(worktree, clone: clone, merged: merged, inUse: inUse, references: references, options: options)
     }
 
     static func inspect(_ worktree: RepoWorktree, clone: GitWorkingCopy, merged: MergedHeads, inUse: FoldersInUse,
-                        options: Options) async -> WorktreeRemovalCheck {
+                        references: FolderReferences, options: Options) async -> WorktreeRemovalCheck {
         var check = WorktreeRemovalCheck(path: worktree.path, branch: worktree.branch, head: worktree.head, proof: nil, keep: [])
         func keep(_ reason: Reason, _ detail: String) { check.keep.append(Finding(reason: reason, detail: detail)) }
 
@@ -185,6 +192,14 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
         if exists("modules") { keep(.submodules, "It has submodules, which are not checked") }
 
         await proveMerged(head, clone: clone, merged: merged, check: &check)
+        if worktree.branch == nil, check.proof == .inDefaultBranch {
+            keep(.detachedOnDefault, "On no branch, so nothing shows it was for a finished task")
+        }
+        switch references {
+        case .unavailable(let why): keep(.unknown, "Could not check which jobs use it: \(why)")
+        case .known(let texts):
+            if FolderReferences.name(worktree.path, in: texts) { keep(.referenced, "A scheduled job or command link uses it") }
+        }
         if worktree.branch == nil { await checkDetachedHistory(head, gitFolder: gitFolder, copy: copy, keep: keep) }
 
         let root = realPath(worktree.path)
@@ -297,7 +312,7 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
     /// stops if the worktree moved to another commit or branch, or now has a
     /// reason to stay. The branch is kept, and git is never forced.
     public static func remove(_ reviewed: WorktreeRemovalCheck, clone: GitWorkingCopy, merged: MergedHeads,
-                              options: Options = Options(),
+                              references: FolderReferences = .current(), options: Options = Options(),
                               inUse: @Sendable () async -> FoldersInUse = { await FoldersInUse.fromProcesses() }) async throws {
         guard let worktree = try await clone.listWorktrees().dropFirst().first(where: { $0.path == reviewed.path }) else {
             throw RepoError.invalidArgument("\(reviewed.path) is no longer a linked worktree.")
@@ -305,7 +320,8 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
         guard reviewed.isRemovable, worktree.head == reviewed.head, worktree.branch == reviewed.branch else {
             throw RepoError.invalidArgument("\(reviewed.path) has changed since it was checked.")
         }
-        let now = await inspect(worktree, clone: clone, merged: merged, inUse: await inUse(), options: options)
+        let now = await inspect(worktree, clone: clone, merged: merged, inUse: await inUse(), references: references,
+                                options: options)
         guard now.isRemovable else {
             throw RepoError.invalidArgument("\(reviewed.path) was kept: \(now.keep.map(\.detail).joined(separator: "; "))")
         }
@@ -326,6 +342,26 @@ extension GitWorkingCopy {
             throw RepoError.gitFailed(command: "worktree list", message: result.stderr.trimmed)
         }
         return list
+    }
+
+    /// The real folder of one of this clone's worktrees, for handing to
+    /// another app. The path comes from the clone's own files, which could
+    /// name a script or an app, and Terminal runs a script it is given. So it
+    /// must be a plain folder that git agrees is a worktree of this clone.
+    public func verifiedWorktreeFolder(_ worktree: String) async -> URL? {
+        let real = WorktreeRemovalCheck.realPath(worktree)
+        var isFolder: ObjCBool = false
+        guard real.hasPrefix("/"), FileManager.default.fileExists(atPath: real, isDirectory: &isFolder), isFolder.boolValue,
+              let values = try? URL(fileURLWithPath: real, isDirectory: true).resourceValues(forKeys: [.isPackageKey]),
+              values.isPackage != true else { return nil }
+        let question = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"]
+        let theirs = await GitWorkingCopy(path: real).git(question)
+        let ours = await git(question)
+        let found = theirs.stdout.split(separator: "\n").map { WorktreeRemovalCheck.realPath(String($0)) }
+        let expected = ours.stdout.split(separator: "\n").map { WorktreeRemovalCheck.realPath(String($0)) }
+        guard theirs.succeeded, ours.succeeded, found.count == 2, expected.count == 2,
+              found[0] == expected[0], found[1] == real else { return nil }
+        return URL(fileURLWithPath: real, isDirectory: true)
     }
 
     /// Adds a worktree at `destination` on a new branch from `startPoint`. The

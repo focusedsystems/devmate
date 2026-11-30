@@ -22,6 +22,7 @@ final class WorktreesModel: ObservableObject {
     var onError: (_ title: String, _ message: String) -> Void = { _, _ in }
     var mergedHeads: MergedLookup
     var inUse: @Sendable () async -> FoldersInUse = { await FoldersInUse.fromProcesses() }
+    var references: @Sendable () -> FolderReferences = { .current() }
     private(set) var repo: DevRepo?
     private var clone: GitWorkingCopy?
 
@@ -70,7 +71,8 @@ final class WorktreesModel: ObservableObject {
     func checkAll() async {
         await work("Check failed") { repo, clone in
             let merged = await self.merged(repo, clone)
-            let found = try await WorktreeRemovalCheck.inspectAll(clone: clone, merged: merged, inUse: await self.inUse())
+            let found = try await WorktreeRemovalCheck.inspectAll(clone: clone, merged: merged, inUse: await self.inUse(),
+                                                                  references: self.references())
             guard self.isCurrent(clone) else { return }
             self.checks = Dictionary(found.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
         }
@@ -82,7 +84,8 @@ final class WorktreesModel: ObservableObject {
         await work("Check failed") { repo, clone in
             let merged = await self.merged(repo, clone)
             let check = try await WorktreeRemovalCheck.inspect(path: path, clone: clone, merged: merged,
-                                                               inUse: await self.inUse(), options: .init(quietPeriod: 0))
+                                                               inUse: await self.inUse(), references: self.references(),
+                                                               options: .init(quietPeriod: 0))
             guard self.isCurrent(clone) else { return }
             if check.isRemovable { self.pendingRemoval = [check] } else { self.reviewing = check }
         }
@@ -97,7 +100,8 @@ final class WorktreesModel: ObservableObject {
             var kept: [String] = []
             for check in confirmed {
                 do {
-                    try await WorktreeRemovalCheck.remove(check, clone: clone, merged: merged, options: options, inUse: self.inUse)
+                    try await WorktreeRemovalCheck.remove(check, clone: clone, merged: merged, references: self.references(),
+                                                         options: options, inUse: self.inUse)
                 } catch {
                     kept.append(Self.text(error))
                 }
@@ -124,6 +128,15 @@ final class WorktreesModel: ObservableObject {
         await work("Could not move the worktree") { _, clone in
             try await clone.moveWorktree(from: path, to: destination, inUse: await self.inUse())
         }
+    }
+
+    /// The folder to open in Terminal, once it is checked. Reports a refusal.
+    func folderForTerminal(_ path: String) async -> URL? {
+        guard let clone else { return nil }
+        let folder = await clone.verifiedWorktreeFolder(path)
+        guard isCurrent(clone) else { return nil }
+        if folder == nil { onError("Could not open Terminal", "\(path) is not a folder of one of this repository's worktrees.") }
+        return folder
     }
 
     private func merged(_ repo: DevRepo, _ clone: GitWorkingCopy) async -> MergedHeads {

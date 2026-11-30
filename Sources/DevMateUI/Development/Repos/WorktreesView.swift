@@ -131,8 +131,11 @@ struct WorktreesView: View {
 
     private func openTerminal(_ path: String) {
         guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
-        NSWorkspace.shared.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: terminal,
-                                configuration: NSWorkspace.OpenConfiguration())
+        Task {
+            guard let folder = await model.folderForTerminal(path) else { return }
+            _ = try? await NSWorkspace.shared.open([folder], withApplicationAt: terminal,
+                                                   configuration: NSWorkspace.OpenConfiguration())
+        }
     }
 
     private func reveal(_ path: String) {
@@ -192,7 +195,7 @@ private struct WorktreeRow: View {
             case .review: return ("Review: " + (check.mainFinding?.detail ?? "not sure"), "eye")
             case .keep:
                 let icon = switch check.mainFinding?.reason {
-                case .inUse: "bolt"
+                case .inUse, .referenced: "bolt"
                 case .recentlyUsed: "clock"
                 default: "lock"
                 }

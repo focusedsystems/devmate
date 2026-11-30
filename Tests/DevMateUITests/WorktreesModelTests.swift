@@ -36,6 +36,7 @@ final class WorktreesModelTests: XCTestCase {
     private func model(_ inUse: FoldersInUse = .known([])) -> WorktreesModel {
         let model = WorktreesModel { _, _ in .known([]) }
         model.inUse = { inUse }
+        model.references = { .known([]) }
         model.attach(repo, clone: GitWorkingCopy(path: clone.path))
         return model
     }
