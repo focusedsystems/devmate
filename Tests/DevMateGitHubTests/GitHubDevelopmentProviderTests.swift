@@ -31,6 +31,12 @@ final class GitHubDevelopmentProviderTests: XCTestCase {
         }
     }
 
+    func testMergedHeadsIgnoreOtherBases() throws {
+        let json = #"[{"headRefOid":"a","baseRefName":"main"},{"headRefOid":"b","baseRefName":"release"}]"#
+        let rows = try GitHubJSON.decoder.decode([GitHubCLI.MergedPull].self, from: Data(json.utf8))
+        XCTAssertEqual(GitHubCLI.heads(rows, base: "main"), ["a"])
+    }
+
     func testTextStaysOneArgument() {
         let hostile = "--admin; rm -rf /"
         let arguments = GitHubDevelopmentProvider.arguments(for: .comment(hostile), number: 7, slug: "example/app")

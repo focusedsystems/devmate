@@ -11,6 +11,7 @@ provider declares.
 | `DevMateGitHub` | The GitHub provider, over the `gh` command |
 | `DevMateAzure` | The Azure DevOps provider |
 | `DevMateUI` | The Development and Projects views |
+| `devmate-worktrees` | A command that reports linked worktrees and can remove finished ones |
 
 DevMate has no dependency on any terminal or agent package. An app adapts it to
 its own lane store.
@@ -26,6 +27,25 @@ Pin a revision of `main`:
 SwiftPM does not resolve two different revisions of one package. If another
 package the app uses also pins DevMate by revision, pin the same revision in the
 app, and move both pins together.
+
+## Worktrees
+
+`WorktreeRemovalCheck` decides whether a linked worktree can be removed. Its
+commit must be in the remote's default branch, or be the head of a pull request
+merged into it. Any of these keeps it: a lock, an unfinished merge or rebase,
+submodules, uncommitted or hidden changes, ignored files a build cannot
+recreate, commits from its detached history that no branch or tag holds, a
+process using it, or use in the last three days. So does any check that fails.
+
+No check can see every use, such as another Mac or a program that only names the
+folder. The three days without use cover part of that gap.
+
+The command only reports unless given `--remove`. It then checks each worktree
+again, removes it without force and keeps its branch:
+
+```bash
+swift run devmate-worktrees ~/path/to/clone
+```
 
 ## Projects
 

@@ -84,6 +84,21 @@ public struct GitHubCLI: Sendable {
         return rows
     }
 
+    struct MergedPull: Decodable {
+        var headRefOid: String
+        var baseRefName: String
+    }
+
+    public func mergedHeads(repo: String, base: String) throws -> Set<String> {
+        let rows = try decode([MergedPull].self, ["pr", "list", "-R", slug(repo), "--state", "merged", "--base", base,
+                                                  "--limit", "1000", "--json", "headRefOid,baseRefName"])
+        return Self.heads(rows, base: base)
+    }
+
+    static func heads(_ rows: [MergedPull], base: String) -> Set<String> {
+        Set(rows.filter { $0.baseRefName == base }.map(\.headRefOid))
+    }
+
     private struct PullSummary: Decodable {
         var association: String?
         var head: String

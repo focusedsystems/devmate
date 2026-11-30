@@ -42,6 +42,11 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         }
     }
 
+    public func mergedHeads(in repo: DevRepo, base: String) throws -> Set<String> {
+        let (gh, name) = client(repo)
+        return try gh.mergedHeads(repo: name, base: base)
+    }
+
     public func runs(in repo: DevRepo) throws -> [DevPipelineRun] {
         let (gh, name) = client(repo)
         return try gh.runs(repo: name).map { Self.run($0, repo: repo) }
