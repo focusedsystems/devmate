@@ -15,6 +15,8 @@ let package = Package(
         .library(name: "DevMateAzure", targets: ["DevMateAzure"]),
         // The Development and Projects views.
         .library(name: "DevMateUI", targets: ["DevMateUI"]),
+        // Reports linked worktrees, and removes finished ones when asked.
+        .executable(name: "devmate-worktrees", targets: ["devmate-worktrees"]),
     ],
     dependencies: [
         // Issue bodies and comments.
@@ -28,6 +30,10 @@ let package = Package(
         .target(
             name: "DevMateUI",
             dependencies: ["DevMateCore", "DevMateGit", .product(name: "MarkdownUI", package: "swift-markdown-ui")]
+        ),
+        .executableTarget(
+            name: "devmate-worktrees",
+            dependencies: ["DevMateCore", "DevMateGit", "DevMateGitHub", "DevMateAzure"]
         ),
         .testTarget(
             name: "DevMateCoreTests",

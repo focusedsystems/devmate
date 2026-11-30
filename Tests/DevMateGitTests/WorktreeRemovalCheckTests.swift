@@ -1,0 +1,212 @@
+import DevMateCore
+@testable import DevMateGit
+import Foundation
+import XCTest
+
+final class WorktreeRemovalCheckTests: XCTestCase {
+    private var base: URL!
+    private var repo: URL!
+    private var clone: GitWorkingCopy!
+    private let later = WorktreeRemovalCheck.Options(now: Date().addingTimeInterval(30 * 86_400))
+
+    override func setUpWithError() throws {
+        base = URL(fileURLWithPath: WorktreeRemovalCheck.realPath(FileManager.default.temporaryDirectory.path))
+            .appendingPathComponent("devmate-worktree-\(UUID().uuidString)")
+        repo = base.appendingPathComponent("clone")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try git(base, "init", "-q", "--bare", "-b", "main", "remote.git")
+        try git(base, "clone", "-q", "remote.git", "clone")
+        try git(repo, "switch", "-q", "-C", "main")
+        try git(repo, "config", "user.email", "person@example.com")
+        try git(repo, "config", "user.name", "Example Person")
+        try write(repo, ".gitignore", ".env\n.build/\n")
+        try write(repo, "a.txt", "one\n")
+        try git(repo, "add", ".")
+        try git(repo, "commit", "-q", "-m", "First")
+        try git(repo, "push", "-q", "-u", "origin", "main")
+        try git(repo, "remote", "set-head", "origin", "main")
+        clone = GitWorkingCopy(path: repo.path)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: base) }
+
+    private func write(_ folder: URL, _ name: String, _ text: String) throws {
+        try Data(text.utf8).write(to: folder.appendingPathComponent(name))
+    }
+
+    @discardableResult
+    private func git(_ folder: URL, _ arguments: String...) throws -> String {
+        let result = ProcessRunner.run("/usr/bin/git", ["-C", folder.path] + arguments,
+                                       environment: ["GIT_CEILING_DIRECTORIES": base.deletingLastPathComponent().path], timeout: 30)
+        guard let result, result.status == 0 else {
+            throw RepoError.gitFailed(command: arguments.joined(separator: " "), message: result?.error ?? "did not run")
+        }
+        return result.output.trimmed
+    }
+
+    private func addWorktree(_ name: String, commit: Bool = false) throws -> URL {
+        let folder = base.appendingPathComponent(name)
+        try git(repo, "worktree", "add", "-q", "--no-track", "-b", name, folder.path, "origin/main")
+        if commit {
+            try write(folder, "a.txt", "\(name)\n")
+            try git(folder, "commit", "-q", "-am", name)
+        }
+        return folder
+    }
+
+    private func check(_ folder: URL, merged: MergedHeads = .known([]), inUse: FoldersInUse = .known([]),
+                       options: WorktreeRemovalCheck.Options? = nil) async throws -> WorktreeRemovalCheck {
+        let all = try await WorktreeRemovalCheck.inspectAll(clone: clone, merged: merged, inUse: inUse, options: options ?? later)
+        return try XCTUnwrap(all.first { $0.path == folder.path })
+    }
+
+    private func reasons(_ check: WorktreeRemovalCheck) -> [WorktreeRemovalCheck.Reason] { check.keep.map(\.reason) }
+
+    func testNeverPushedCommitIsKept() async throws {
+        let result = try await check(addWorktree("never-pushed", commit: true))
+        XCTAssertEqual(reasons(result), [.notMerged])
+        XCTAssertFalse(result.isRemovable)
+    }
+
+    func testNewWorktreeIsKeptDuringTheQuietPeriod() async throws {
+        let result = try await check(addWorktree("just-started"), options: .init())
+        XCTAssertEqual(reasons(result), [.recentlyUsed])
+    }
+
+    func testFailedLookupIsUnknownNotMerged() async throws {
+        let folder = try addWorktree("open-pr", commit: true)
+        try git(folder, "push", "-q", "origin", "open-pr")
+        try git(repo, "remote", "set-url", "origin", base.appendingPathComponent("gone.git").path)
+        let result = try await check(folder, merged: .unavailable("signed out"))
+        XCTAssertEqual(reasons(result), [.unknown])
+        XCTAssertFalse(result.isRemovable)
+    }
+
+    func testUnknownDefaultBranchIsKept() async throws {
+        let folder = try addWorktree("work")
+        try git(repo, "remote", "set-head", "origin", "--delete")
+        let result = try await check(folder)
+        XCTAssertEqual(reasons(result), [.unknown])
+    }
+
+    func testSquashMergedHeadIsRemovableAndOnlyAtThatCommit() async throws {
+        let folder = try addWorktree("squashed", commit: true)
+        let head = try git(folder, "rev-parse", "HEAD")
+        let result = try await check(folder, merged: .known([head]))
+        XCTAssertEqual(result.proof, .mergedPullRequest)
+        XCTAssertTrue(result.isRemovable, "\(result.keep)")
+
+        try write(folder, "a.txt", "after the merge\n")
+        try git(folder, "commit", "-q", "-am", "More")
+        let after = try await check(folder, merged: .known([head]))
+        XCTAssertEqual(reasons(after), [.notMerged])
+    }
+
+    func testFilesGitDoesNotHoldKeepIt() async throws {
+        let folder = try addWorktree("files")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent(".build"), withIntermediateDirectories: true)
+        try write(folder, ".build/out", "x")
+        let built = try await check(folder)
+        XCTAssertTrue(built.isRemovable, "\(built.keep)")
+
+        try write(folder, ".env", "x")
+        let ignored = try await check(folder)
+        XCTAssertEqual(reasons(ignored), [.ignoredFiles])
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(".env"))
+
+        try write(folder, "new.txt", "x")
+        let untracked = try await check(folder)
+        XCTAssertEqual(reasons(untracked), [.uncommitted])
+    }
+
+    func testHiddenChangesKeepIt() async throws {
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            let folder = try addWorktree("hidden" + flag)
+            try git(folder, "update-index", flag, "a.txt")
+            try write(folder, "a.txt", "hidden\n")
+            let result = try await check(folder)
+            XCTAssertEqual(reasons(result), [.hiddenChanges])
+        }
+    }
+
+    func testLockedAndUnfinishedOperationsKeepIt() async throws {
+        let folder = try addWorktree("locked")
+        try git(repo, "worktree", "lock", folder.path)
+        let gitFolder = URL(fileURLWithPath: try git(folder, "rev-parse", "--absolute-git-dir"))
+        try write(gitFolder, "BISECT_LOG", "")
+        let result = try await check(folder)
+        XCTAssertEqual(reasons(result), [.locked, .operationInProgress])
+    }
+
+    func testUseAnywhereInsideKeepsItAndAFailedCheckDoesToo() async throws {
+        let folder = try addWorktree("used")
+        let inside = try await check(folder, inUse: .known([folder.path + "/Sources"]))
+        XCTAssertEqual(reasons(inside), [.inUse])
+        let sibling = try await check(folder, inUse: .known([folder.path + "-other"]))
+        XCTAssertTrue(sibling.isRemovable, "\(sibling.keep)")
+        let failed = try await check(folder, inUse: .unavailable("no answer"))
+        XCTAssertEqual(reasons(failed), [.unknown])
+    }
+
+    func testDetachedCommitLeftBehindKeepsIt() async throws {
+        let folder = base.appendingPathComponent("detached")
+        try git(repo, "worktree", "add", "-q", "--detach", folder.path, "origin/main")
+        try write(folder, "a.txt", "left behind\n")
+        try git(folder, "commit", "-q", "-am", "Left behind")
+        try git(folder, "checkout", "-q", "--detach", "origin/main")
+        let result = try await check(folder)
+        XCTAssertEqual(reasons(result), [.commitsOnlyHere])
+    }
+
+    func testMainWorktreeIsNotListed() async throws {
+        let folder = try addWorktree("linked")
+        let fromLinked = try await WorktreeRemovalCheck.inspectAll(clone: GitWorkingCopy(path: folder.path), merged: .known([]),
+                                                                  inUse: .known([]), options: later)
+        XCTAssertEqual(fromLinked.map(\.path), [folder.path])
+    }
+
+    func testListingFailureThrows() async throws {
+        do {
+            _ = try await WorktreeRemovalCheck.inspectAll(clone: GitWorkingCopy(path: base.path), merged: .known([]), inUse: .known([]))
+            XCTFail("A failed listing looked empty")
+        } catch {}
+    }
+
+    func testRemoveKeepsTheBranchAndChecksAgain() async throws {
+        let folder = try addWorktree("done", commit: true)
+        let head = try git(folder, "rev-parse", "HEAD")
+        let reviewed = try await check(folder, merged: .known([head]))
+
+        for busy in [FoldersInUse.known([folder.path]), .unavailable("no answer")] {
+            do {
+                try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([head]), options: later) { busy }
+                XCTFail("Removed while in use")
+            } catch {}
+            XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        }
+
+        try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([head]), options: later) { .known([]) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(try git(repo, "rev-parse", "refs/heads/done"), head)
+    }
+
+    func testRemoveStopsWhenTheCommitMoved() async throws {
+        let folder = try addWorktree("moved")
+        let reviewed = try await check(folder)
+        try write(folder, "a.txt", "new work\n")
+        try git(folder, "commit", "-q", "-am", "New work")
+        let head = try git(folder, "rev-parse", "HEAD")
+        do {
+            try await WorktreeRemovalCheck.remove(reviewed, clone: clone, merged: .known([head]), options: later) { .known([]) }
+            XCTFail("Removed a worktree that moved")
+        } catch {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testProcessListMustIncludeThisProcess() async throws {
+        XCTAssertEqual(FoldersInUse.parse("p42\nfcwd\nn/tmp/a\nnlocalhost:80\n", requiring: 42), .known(["/tmp/a"]))
+        XCTAssertEqual(FoldersInUse.parse("p42\nn/tmp/a\n", requiring: 7), .unavailable("lsof gave an incomplete answer"))
+        guard case .known(let paths) = await FoldersInUse.fromProcesses() else { return XCTFail("lsof did not answer") }
+        XCTAssertFalse(paths.isEmpty)
+    }
+}

@@ -240,6 +240,9 @@ public protocol DevelopmentProvider: Sendable {
     func runDetail(for run: DevPipelineRun, in repo: DevRepo) -> (any RunDetailProvider)?
 
     func pullRequests(in repo: DevRepo) throws -> [DevPullRequest]
+    /// Head commits of the most recent pull requests merged into `base`. A
+    /// commit that is not listed may still be merged.
+    func mergedHeads(in repo: DevRepo, base: String) throws -> Set<String>
     func detail(of pull: DevPullRequest, in repo: DevRepo) throws -> DevPullDetail
     func perform(_ action: DevPullAction, on pull: DevPullRequest, in repo: DevRepo) throws
     /// Judges the pull request as it stands now.
@@ -249,6 +252,14 @@ public protocol DevelopmentProvider: Sendable {
     func checkOut(_ request: SafeLaneRequest, in repo: DevRepo) throws -> URL
 }
 
+/// What a provider without merged pull request lookup throws. An empty set
+/// would read as "nothing is merged".
+public struct MergedHeadsUnsupported: LocalizedError, Sendable {
+    public init() {}
+    public var errorDescription: String? { "This provider cannot list merged pull requests." }
+}
+
 public extension DevelopmentProvider {
+    func mergedHeads(in repo: DevRepo, base: String) throws -> Set<String> { throw MergedHeadsUnsupported() }
     func runDetail(for run: DevPipelineRun, in repo: DevRepo) -> (any RunDetailProvider)? { nil }
 }

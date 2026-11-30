@@ -125,6 +125,19 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         return rows.map { AzureMapping.pull($0, repo: repo, project: project, name: name, cli: cli) }
     }
 
+    public func mergedHeads(in repo: DevRepo, base: String) throws -> Set<String> {
+        let (project, name) = try cli.address(of: repo)
+        let rows = try cli.decode(AzList<AzPull>.self, project: project, path: repoPath(name) + "/pullrequests",
+                                  query: [("searchCriteria.status", "completed"),
+                                          ("searchCriteria.targetRefName", "refs/heads/" + base), ("$top", "1000")]).value
+        return Self.mergedHeads(rows, base: base)
+    }
+
+    static func mergedHeads(_ rows: [AzPull], base: String) -> Set<String> {
+        Set(rows.filter { $0.status == "completed" && $0.targetRefName == "refs/heads/" + base }
+            .compactMap { $0.lastMergeSourceCommit?.commitId })
+    }
+
     func pull(_ number: Int, project: String, name: String) throws -> AzPull {
         try cli.decode(AzPull.self, project: project, path: repoPath(name) + "/pullrequests/\(number)")
     }

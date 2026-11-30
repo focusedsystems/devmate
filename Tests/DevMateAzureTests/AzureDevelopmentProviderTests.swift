@@ -151,6 +151,17 @@ import Testing
         }
     }
 
+    @Test func mergedHeadsIgnoreOtherBasesAndUnmergedPulls() throws {
+        let json = """
+        {"value":[
+        {"pullRequestId":1,"title":"t","status":"completed","targetRefName":"refs/heads/main","lastMergeSourceCommit":{"commitId":"a"}},
+        {"pullRequestId":2,"title":"t","status":"completed","targetRefName":"refs/heads/release","lastMergeSourceCommit":{"commitId":"b"}},
+        {"pullRequestId":3,"title":"t","status":"abandoned","targetRefName":"refs/heads/main","lastMergeSourceCommit":{"commitId":"c"}}]}
+        """
+        let rows = try AzureJSON.decode(AzList<AzPull>.self, from: json).value
+        #expect(AzureDevelopmentProvider.mergedHeads(rows, base: "main") == ["a"])
+    }
+
     @Test func verifyRefusesAMovedHeadOrSwappedBase() throws {
         let pull = try AzureJSON.decode(AzPull.self, from: #"{"pullRequestId":1,"title":"t","targetRefName":"refs/heads/main","lastMergeSourceCommit":{"commitId":"h"}}"#)
         try AzureDevelopmentProvider.verify(pull, head: "h", baseRef: "main", number: 1)
