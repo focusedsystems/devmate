@@ -38,7 +38,11 @@ struct ReposListView: View {
                                        description: Text("This app's repository list is empty."))
                     .frame(maxHeight: .infinity)
             } else {
-                repositoryList
+                VSplitView {
+                    repositoryList.frame(minHeight: 120, maxHeight: .infinity)
+                    WorktreesView(model: model.worktrees, slots: model.slots)
+                        .frame(minHeight: 90, idealHeight: 200, maxHeight: .infinity)
+                }
             }
         }
         .task {

@@ -95,6 +95,8 @@ public final class RepoWorkspaceModel: ObservableObject {
     /// The Insights panel's period, scope and statistics.
     let insights = RepoInsightsModel()
     let slots: RepoWorkspaceSlots
+    /// The selected repository's linked worktrees.
+    let worktrees = WorktreesModel { _, _ in .unavailable("no provider is set") }
 
     private let source: RegistryRepoSource
     private let defaults: UserDefaults
@@ -115,6 +117,7 @@ public final class RepoWorkspaceModel: ObservableObject {
         hiddenIDs = Set(defaults.stringArray(forKey: Self.hiddenKey) ?? [])
         savedOrder = defaults.stringArray(forKey: Self.orderKey)
         git.onError = { [weak self] title, message in self?.report(title: title, message) }
+        worktrees.onError = { [weak self] title, message in self?.report(title: title, message) }
         git.onRefreshed = { [weak self] in await self?.workingTreeChanged() }
         git.unsavedEdits = { [weak self] in
             guard let self, let root = self.selectedPath else { return 0 }
@@ -266,6 +269,7 @@ public final class RepoWorkspaceModel: ObservableObject {
         let withheld = slots.withheld
         let results = await boundedMap(allRepos.map { $0.checkout(withheld) }, limit: 4) { await $0.status() }
         statuses = Dictionary(results.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        await worktrees.refresh()
     }
 
     func fetch(_ ids: [String]) async {
@@ -296,7 +300,9 @@ public final class RepoWorkspaceModel: ObservableObject {
         document = nil
         isDirty = false
         git.attach(copy, protectedBranches: protectedBranches)
+        worktrees.attach(selected, clone: copy)
         Task {
+            await worktrees.refresh()
             await loadSelected()
             await git.refresh()
         }

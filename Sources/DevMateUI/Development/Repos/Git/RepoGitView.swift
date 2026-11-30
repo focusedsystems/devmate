@@ -16,7 +16,15 @@ import DevMateGit
 /// The Repos workspace's detail: the selected repository's git pane.
 struct RepoGitView: View {
     @ObservedObject var model: RepoWorkspaceModel
+    @ObservedObject private var worktrees: WorktreesModel
     let searchText: String
+
+    init(model: RepoWorkspaceModel, searchText: String) {
+        self.model = model
+        worktrees = model.worktrees
+        self.searchText = searchText
+    }
+
     @FocusState private var paneFocused: Bool
     @FocusState private var commitFieldFocus: CommitField?
 
@@ -291,6 +299,9 @@ struct RepoGitView: View {
                     let title = branch.upstreamName.map { "\(branch.name)  →  \($0)" } ?? branch.name
                     if branch.isCurrent {
                         Label(title, systemImage: "checkmark")
+                    } else if worktrees.branches.contains(branch.name) {
+                        Label(title, systemImage: "square.on.square")
+                            .accessibilityHint("Checked out in a worktree")
                     } else {
                         Text(title)
                     }

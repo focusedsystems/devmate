@@ -55,13 +55,17 @@ extension DevRepo {
 public struct RepoWorkspaceSlots {
     public var repositoryMenu: (DevRepo) -> AnyView
     public var fileMenu: (DevRepo, String) -> AnyView
+    /// Actions for a linked worktree, by its path, such as opening a lane.
+    public var worktreeMenu: (DevRepo, String) -> AnyView
     /// Folders this app must never show, search, stash or commit, whatever
     /// `.gitignore` says.
     public var withheld: WithheldPaths
 
     public init(repositoryMenu: @escaping (DevRepo) -> AnyView = { _ in AnyView(EmptyView()) },
                 fileMenu: @escaping (DevRepo, String) -> AnyView = { _, _ in AnyView(EmptyView()) },
+                worktreeMenu: @escaping (DevRepo, String) -> AnyView = { _, _ in AnyView(EmptyView()) },
                 withheld: WithheldPaths = .none) {
+        self.worktreeMenu = worktreeMenu
         self.repositoryMenu = repositoryMenu
         self.fileMenu = fileMenu
         self.withheld = withheld

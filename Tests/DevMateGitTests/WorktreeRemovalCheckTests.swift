@@ -19,7 +19,7 @@ final class WorktreeRemovalCheckTests: XCTestCase {
         try git(repo, "switch", "-q", "-C", "main")
         try git(repo, "config", "user.email", "person@example.com")
         try git(repo, "config", "user.name", "Example Person")
-        try write(repo, ".gitignore", ".env\n.build/\n")
+        try write(repo, ".gitignore", ".env\n.build/\nPackage.resolved\n")
         try write(repo, "a.txt", "one\n")
         try git(repo, "add", ".")
         try git(repo, "commit", "-q", "-m", "First")
@@ -106,6 +106,7 @@ final class WorktreeRemovalCheckTests: XCTestCase {
         let folder = try addWorktree("files")
         try FileManager.default.createDirectory(at: folder.appendingPathComponent(".build"), withIntermediateDirectories: true)
         try write(folder, ".build/out", "x")
+        try write(folder, "Package.resolved", "{}")
         let built = try await check(folder)
         XCTAssertTrue(built.isRemovable, "\(built.keep)")
 
@@ -201,6 +202,52 @@ final class WorktreeRemovalCheckTests: XCTestCase {
             XCTFail("Removed a worktree that moved")
         } catch {}
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testDoubtGoesToReviewAndUseIsKept() async throws {
+        let done = try addWorktree("finished")
+        let finished = try await check(done)
+        XCTAssertEqual(finished.outcome, .remove)
+        let failed = try await check(done, inUse: .unavailable("no answer"))
+        XCTAssertEqual(failed.outcome, .review)
+        let used = try await check(done, inUse: .known([done.path]))
+        XCTAssertEqual(used.outcome, .keep)
+        let recent = try await check(done, options: .init())
+        XCTAssertEqual(recent.outcome, .keep)
+
+        let unmerged = try await check(addWorktree("unmerged", commit: true))
+        XCTAssertEqual(unmerged.outcome, .review)
+        let unknown = try await check(addWorktree("unknown", commit: true), merged: .unavailable("signed out"))
+        XCTAssertEqual(unknown.outcome, .review)
+        try write(done, ".env", "x")
+        let ignored = try await check(done)
+        XCTAssertEqual(ignored.outcome, .review)
+        let both = try await check(done, inUse: .known([done.path]))
+        XCTAssertEqual(both.mainFinding?.reason, .inUse)
+    }
+
+    func testAddSetsNoUpstreamAndMoveRefusesAWorktreeInUse() async throws {
+        let first = base.appendingPathComponent("first").path
+        let second = base.appendingPathComponent("second").path
+        try await clone.addWorktree(at: first, newBranch: "topic", startPoint: "origin/main")
+        XCTAssertEqual(try git(repo, "for-each-ref", "--format=%(upstream)", "refs/heads/topic"), "")
+
+        for busy in [FoldersInUse.known([first + "/Sources"]), .unavailable("no answer")] {
+            do {
+                try await clone.moveWorktree(from: first, to: second, inUse: busy)
+                XCTFail("Moved while in use")
+            } catch {}
+        }
+        try await clone.moveWorktree(from: first, to: second, inUse: .known([]))
+        let paths = try await clone.listWorktrees().map(\.path)
+        XCTAssertEqual(paths, [repo.path, second])
+
+        for (branch, start) in [("-x", "main"), ("a..b", "main"), ("fine", "--detach")] {
+            do {
+                try await clone.addWorktree(at: first, newBranch: branch, startPoint: start)
+                XCTFail("Accepted \(branch) from \(start)")
+            } catch {}
+        }
     }
 
     func testProcessListMustIncludeThisProcess() async throws {

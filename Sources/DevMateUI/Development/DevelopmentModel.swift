@@ -147,6 +147,19 @@ public final class DevelopmentModel: ObservableObject {
         self.home = home
         repos = RepoWorkspaceModel(source: source, protectedBranches: protectedBranches, slots: repoSlots,
                                    preferredOrder: repoOrder, defaults: defaults)
+        repos.worktrees.mergedHeads = { repo, base in
+            guard repo.provider == provider.kind, repo.kind == .repo, repo.remote != nil else {
+                return .unavailable("this app cannot look up its pull requests")
+            }
+            // Provider calls block.
+            return await Task.detached {
+                do {
+                    return MergedHeads.known(try provider.mergedHeads(in: repo, base: base))
+                } catch {
+                    return .unavailable((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                }
+            }.value
+        }
         segment = Segment(rawValue: defaults.string(forKey: Self.segmentKey) ?? "") ?? .repos
         repoFilter = defaults.string(forKey: Self.filterKey)
         if let cached = cache?.load([DevCommit].self, key: "development.commits") { commits.value = cached.value }

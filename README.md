@@ -40,12 +40,23 @@ process using it, or use in the last three days. So does any check that fails.
 No check can see every use, such as another Mac or a program that only names the
 folder. The three days without use cover part of that gap.
 
-The command only reports unless given `--remove`. It then checks each worktree
-again, removes it without force and keeps its branch:
+Each worktree gets one outcome:
+
+- **remove**: proved finished.
+- **review**: not proved finished, or a check failed, so a person decides.
+- **keep**: in use, recently used or locked.
+
+The command only reports unless given `--remove`. It then removes only the first
+group, checking each again first, without force, and keeps its branch. One that
+fails that second check goes to review:
 
 ```bash
 swift run devmate-worktrees ~/path/to/clone
 ```
+
+The Repos sidebar lists the selected repository's worktrees, with New, Move,
+Remove, Open in Terminal and Reveal in Finder. Check All and Clean Up use the
+same check. An app adds its own actions with `RepoWorkspaceSlots.worktreeMenu`.
 
 ## Projects
 

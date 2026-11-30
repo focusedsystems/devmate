@@ -26,6 +26,11 @@ public enum FoldersInUse: Sendable, Equatable {
         return parse(result.output, requiring: getpid())
     }
 
+    /// `root` must be a real path.
+    static func uses(_ paths: Set<String>, inside root: String) -> Bool {
+        paths.contains { $0 == root || $0.hasPrefix(root + "/") }
+    }
+
     static func parse(_ output: String, requiring pid: Int32) -> FoldersInUse {
         var paths = Set<String>()
         var sawSelf = false
@@ -74,6 +79,8 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
 
         public static let defaultRebuildable: Set<String> = [
             ".build", ".swiftpm", "DerivedData", "node_modules", "__pycache__", ".pytest_cache", ".DS_Store",
+            // Only when ignored. A repository that keeps it has it committed.
+            "Package.resolved",
         ]
 
         public init(quietPeriod: TimeInterval = 3 * 86_400, rebuildable: Set<String> = Options.defaultRebuildable, now: Date = Date()) {
@@ -92,6 +99,31 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
 
     public var isRemovable: Bool { proof != nil && head != nil && keep.isEmpty }
 
+    /// What to do with the worktree.
+    public enum Outcome: String, Codable, Sendable {
+        /// Proved finished.
+        case remove
+        /// Nothing says it is in use or wanted, but it is not proved finished.
+        /// A person decides.
+        case review
+        /// In use, recently used, locked, or the main worktree.
+        case keep
+    }
+
+    /// Anything short of a proof or a plain reason to keep it is for review,
+    /// a failed check included.
+    public var outcome: Outcome {
+        if isRemovable { return .remove }
+        return settledFinding == nil ? .review : .keep
+    }
+
+    /// The finding that explains the outcome, for a one-line summary.
+    public var mainFinding: Finding? { settledFinding ?? keep.first }
+
+    private var settledFinding: Finding? {
+        keep.first { [.mainWorktree, .locked, .inUse, .recentlyUsed].contains($0.reason) }
+    }
+
     // MARK: Inspecting
 
     /// Checks every linked worktree of `clone`. Throws when git cannot list
@@ -104,6 +136,15 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
             checks.append(await inspect(worktree, clone: clone, merged: merged, inUse: inUse, options: options))
         }
         return checks
+    }
+
+    /// Checks the one linked worktree at `path`.
+    public static func inspect(path: String, clone: GitWorkingCopy, merged: MergedHeads, inUse: FoldersInUse,
+                               options: Options = Options()) async throws -> WorktreeRemovalCheck {
+        guard let worktree = try await clone.listWorktrees().dropFirst().first(where: { $0.path == path }) else {
+            throw RepoError.invalidArgument("\(path) is not a linked worktree.")
+        }
+        return await inspect(worktree, clone: clone, merged: merged, inUse: inUse, options: options)
     }
 
     static func inspect(_ worktree: RepoWorktree, clone: GitWorkingCopy, merged: MergedHeads, inUse: FoldersInUse,
@@ -150,9 +191,7 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
         switch inUse {
         case .unavailable(let why): keep(.unknown, "Could not check what is using it: \(why)")
         case .known(let paths):
-            if paths.contains(where: { $0 == root || $0.hasPrefix(root + "/") }) {
-                keep(.inUse, "A process is using it")
-            }
+            if FoldersInUse.uses(paths, inside: root) { keep(.inUse, "A process is using it") }
         }
 
         let watched = [worktree.path, worktree.path + "/.git"] + ["HEAD", "index", "logs/HEAD"].map { gitFolder.appendingPathComponent($0).path }
@@ -287,5 +326,44 @@ extension GitWorkingCopy {
             throw RepoError.gitFailed(command: "worktree list", message: result.stderr.trimmed)
         }
         return list
+    }
+
+    /// Adds a worktree at `destination` on a new branch from `startPoint`. The
+    /// branch gets no upstream, so a push cannot land on the one it came from.
+    public func addWorktree(at destination: String, newBranch: String, startPoint: String) async throws {
+        guard !newBranch.hasScalarPrefix("-"), await git(["check-ref-format", "--branch", newBranch]).succeeded else {
+            throw RepoError.invalidArgument("'\(newBranch)' is not a valid branch name.")
+        }
+        guard !startPoint.isEmpty, !startPoint.hasScalarPrefix("-") else {
+            throw RepoError.invalidArgument("'\(startPoint)' is not a valid start point.")
+        }
+        guard destination.hasPrefix("/") else {
+            throw RepoError.invalidArgument("Choose a full path for the worktree.")
+        }
+        try await changeWorktree(["add", "--no-track", "-b", newBranch, "--", destination, startPoint])
+    }
+
+    /// Moves a linked worktree. Refused while a process uses it, or when that
+    /// cannot be checked. git refuses the main worktree and locked ones.
+    public func moveWorktree(from source: String, to destination: String, inUse: FoldersInUse) async throws {
+        switch inUse {
+        case .unavailable(let why):
+            throw RepoError.invalidArgument("Could not check what is using it: \(why)")
+        case .known(let paths):
+            guard !FoldersInUse.uses(paths, inside: WorktreeRemovalCheck.realPath(source)) else {
+                throw RepoError.invalidArgument("A process is using this worktree.")
+            }
+        }
+        guard destination.hasPrefix("/"), !FileManager.default.fileExists(atPath: destination) else {
+            throw RepoError.invalidArgument("\(destination) already exists.")
+        }
+        try await changeWorktree(["move", "--", source, destination])
+    }
+
+    private func changeWorktree(_ arguments: [String]) async throws {
+        let result = await git(["worktree"] + arguments)
+        guard result.succeeded else {
+            throw RepoError.gitFailed(command: "worktree \(arguments[0])", message: result.stderr.trimmed)
+        }
     }
 }
