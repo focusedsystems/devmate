@@ -12,12 +12,12 @@ final class GitHubLinkItemTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let script = """
         #!/bin/sh
-        echo "$*" >> "$(dirname "$0")/calls.log"
+        printf '%s\\n' "$*" >> "$(dirname "$0")/calls.log"
         case "$*" in
-        "pr view"*) echo '{"number":7,"title":"Add widget","author":{"login":"example"},"headRefName":"work","baseRefName":"main","isDraft":true,"reviewDecision":"APPROVED","url":"https://example.com/example/app/pull/7","updatedAt":"2026-01-02T03:04:05Z"}' ;;
-        "api repos/example/app/commits/"*) echo '{"sha":"abcdef1234567890abcdef1234567890abcdef12","html_url":"https://example.com/example/app/commit/abcdef1","commit":{"message":"Fix widget\\n\\nMore","author":{"name":"Example User","date":"2026-01-02T03:04:05Z"}},"author":{"login":"example"}}' ;;
-        "run view"*) echo '{"databaseId":42,"displayTitle":"Build","workflowName":"CI","headBranch":"main","event":"push","status":"completed","conclusion":"success","createdAt":"2026-01-02T03:04:05Z","url":"https://example.com/example/app/actions/runs/42"}' ;;
-        *) echo "unexpected: $*" >&2; exit 1 ;;
+        "pr view"*) printf '%s\\n' '{"number":7,"title":"Add widget","author":{"login":"example"},"headRefName":"work","baseRefName":"main","isDraft":true,"reviewDecision":"APPROVED","url":"https://example.com/example/app/pull/7","updatedAt":"2026-01-02T03:04:05Z"}' ;;
+        "api repos/example/app/commits/"*) printf '%s\\n' '{"sha":"abcdef1234567890abcdef1234567890abcdef12","html_url":"https://example.com/example/app/commit/abcdef1","commit":{"message":"Fix widget\\n\\nMore","author":{"name":"Example User","date":"2026-01-02T03:04:05Z"}},"author":{"login":"example"}}' ;;
+        "run view"*) printf '%s\\n' '{"databaseId":42,"displayTitle":"Build","workflowName":"CI","headBranch":"main","event":"push","status":"completed","conclusion":"success","createdAt":"2026-01-02T03:04:05Z","url":"https://example.com/example/app/actions/runs/42"}' ;;
+        *) printf 'unexpected: %s\\n' "$*" >&2; exit 1 ;;
         esac
         """
         let path = folder.appendingPathComponent("stub")

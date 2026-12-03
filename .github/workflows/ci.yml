@@ -47,6 +47,7 @@ jobs:
   build:
     name: Build and test
     runs-on: xcode-27
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
