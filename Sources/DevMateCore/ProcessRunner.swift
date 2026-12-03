@@ -31,12 +31,20 @@ public enum ProcessRunner {
         var data = Data()
     }
 
+    /// Sends SIGKILL to exactly the process `run` started, and only if it is
+    /// still running. Never to its process group or its children.
+    @discardableResult
+    static func killIfStillRunning(_ process: Process) -> Bool {
+        guard process.isRunning else { return false }
+        return kill(process.processIdentifier, SIGKILL) == 0
+    }
+
     /// Runs the program and waits for it. Returns nil when it could not be
     /// started or was stopped at the time limit. With `outputLimit`, only the
     /// last that many bytes of its output are kept.
     public static func run(_ executable: String, _ arguments: [String], directory: URL? = nil,
                            environment extra: [String: String] = [:], timeout: TimeInterval,
-                           outputLimit: Int? = nil) -> Result? {
+                           outputLimit: Int? = nil, killGrace: TimeInterval = 3) -> Result? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -60,7 +68,13 @@ public enum ProcessRunner {
         process.standardError = err
         process.standardInput = FileHandle.nullDevice
         do { try process.run() } catch { return nil }
-        let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        // A program that ignores the polite stop is killed three seconds later,
+        // so a hung command cannot hold a read open for ever.
+        let timer = DispatchWorkItem {
+            guard process.isRunning else { return }
+            process.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + killGrace) { killIfStillRunning(process) }
+        }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
         // Drain stderr beside stdout, so a chatty program never blocks on a
         // full pipe.

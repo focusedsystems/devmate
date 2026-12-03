@@ -71,7 +71,10 @@ struct AzBuild: Decodable {
     var startTime: Date?
     var finishTime: Date?
     var triggerInfo: [String: String]?
+    var repository: Repository?
     var _links: Links?
+
+    struct Repository: Decodable { var name: String? }
 }
 
 struct AzRepository: Decodable {

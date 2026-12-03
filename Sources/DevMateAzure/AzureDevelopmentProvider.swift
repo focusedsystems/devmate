@@ -125,6 +125,45 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         return rows.map { AzureMapping.pull($0, repo: repo, project: project, name: name, cli: cli) }
     }
 
+    /// How long a link waits for the one item it names.
+    public static let itemTimeout: TimeInterval = 20
+
+    static func sameOrganization(_ link: String, _ configured: String) -> Bool {
+        AzureCLI.normalized(link).lowercased() == AzureCLI.normalized(configured).lowercased()
+    }
+
+    public func item(at address: DevItemAddress, in repo: DevRepo) throws -> DevLinkedItem {
+        if let organization = address.organization, !Self.sameOrganization(organization, cli.organization) {
+            throw AzureCLIError("This link is in a different Azure DevOps organization from the one this app reads.")
+        }
+        switch address.kind {
+        case .pull:
+            guard let number = Int(address.item) else { throw AzureCLIError("\(address.item) is not a pull request number.") }
+            let (project, name) = try cli.address(of: repo)
+            let row = try cli.decode(AzPull.self, project: project, path: repoPath(name) + "/pullrequests/\(number)",
+                                     timeout: Self.itemTimeout)
+            return .pull(AzureMapping.pull(row, repo: repo, project: project, name: name, cli: cli))
+        case .commit:
+            guard Self.isHex(address.item) else { throw AzureCLIError("\(address.item) is not a commit hash.") }
+            let (project, name) = try cli.address(of: repo)
+            let row = try cli.decode(AzCommit.self, project: project, path: repoPath(name) + "/commits/\(address.item)",
+                                     timeout: Self.itemTimeout)
+            return .commit(DevCommit(repoID: repo.id, repo: repo.name, sha: row.commitId, message: row.comment ?? "",
+                                     author: row.author?.name, date: row.author?.date,
+                                     url: cli.webURL(project: project, repo: name, suffix: "commit/\(row.commitId)")))
+        case .run:
+            guard let id = Int(address.item) else { throw AzureCLIError("\(address.item) is not a build id.") }
+            guard let project = address.remote.split(separator: "/").first.map(String.init), !project.isEmpty else {
+                throw AzureCLIError("The link names no project.")
+            }
+            let build = try cli.decode(AzBuild.self, project: project, path: "build/builds/\(id)",
+                                       timeout: Self.itemTimeout)
+            var named = repo
+            named.name = build.repository?.name ?? repo.name
+            return .run(AzureMapping.run(build, repo: named, project: project, cli: cli))
+        }
+    }
+
     public func mergedHeads(in repo: DevRepo, base: String) throws -> Set<String> {
         let (project, name) = try cli.address(of: repo)
         let rows = try cli.decode(AzList<AzPull>.self, project: project, path: repoPath(name) + "/pullrequests",
@@ -192,6 +231,10 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
 
     private static func folder(of repo: DevRepo) -> URL {
         URL(fileURLWithPath: NSString(string: repo.path).expandingTildeInPath, isDirectory: true)
+    }
+
+    static func isHex(_ text: String) -> Bool {
+        (7...40).contains(text.count) && text.allSatisfy { "0123456789abcdefABCDEF".contains($0) }
     }
 
     static func isSHA(_ text: String) -> Bool {

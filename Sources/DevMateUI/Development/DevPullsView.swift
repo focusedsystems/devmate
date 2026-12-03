@@ -97,6 +97,8 @@ struct DevPullsView: View {
     private var emptyState: some View {
         if model.pulls.isLoading {
             ProgressView("Reading pull requests…")
+        } else if model.pulls.failedEntirely {
+            DevReadFailure(what: "Pull Requests", errors: model.pulls.errors) { model.load(.pullRequests, force: true) }
         } else {
             ContentUnavailableView("No Open Pull Requests", systemImage: "arrow.triangle.pull",
                                    description: Text("Nothing open matches."))

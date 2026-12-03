@@ -66,6 +66,7 @@ public struct DevelopmentView: View {
     private var pane: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) { LinkedItemBanner(model: model) }
             .actionErrorBanner($model.actionError)
     }
 
@@ -311,6 +312,8 @@ struct DevCommitsView: View {
     private var emptyState: some View {
         if model.commits.isLoading {
             ProgressView("Reading commits…")
+        } else if model.commits.failedEntirely {
+            DevReadFailure(what: "Commits", errors: model.commits.errors) { model.load(.commits, force: true) }
         } else {
             ContentUnavailableView("No Commits", systemImage: "point.3.connected.trianglepath.dotted",
                                    description: Text(model.search.isEmpty ? "Nothing read yet." : "Nothing matches the filter."))

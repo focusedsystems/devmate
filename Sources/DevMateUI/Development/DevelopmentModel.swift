@@ -9,6 +9,8 @@ public struct DevLoaded<Value: Sendable>: Sendable {
     public var loadedAt: Date?
     public var isLoading = false
     public var errors: [String] = []
+    /// How many repositories the last read got an answer from.
+    public var succeeded = 0
 
     /// Older than this, showing the list reads it again.
     static var freshness: TimeInterval { 5 * 60 }
@@ -24,32 +26,104 @@ public struct DevLoaded<Value: Sendable>: Sendable {
 extension DevLoaded where Value: Equatable {
     /// The state after a read finished. The rows are replaced only when they
     /// differ, so an unchanged background read leaves the list as it was.
-    func finished(with rows: Value, errors: [String]) -> DevLoaded {
+    func finished(with rows: Value, errors: [String], succeeded: Int = 0) -> DevLoaded {
         var next = self
         if next.value != rows { next.value = rows }
         next.errors = errors
+        next.succeeded = succeeded
         next.loadedAt = Date()
         next.isLoading = false
         return next
     }
+
+    /// Rows and failures so far, while the read goes on.
+    func partial(rows: Value, errors: [String]) -> DevLoaded {
+        var next = self
+        if next.value != rows { next.value = rows }
+        next.errors = errors
+        return next
+    }
 }
 
-/// Rows and failures collected from several threads.
+/// What a list needs to say whether it holds rows.
+protocol LoadEmptiness { var isEmptyForLoad: Bool { get } }
+extension Array: LoadEmptiness { var isEmptyForLoad: Bool { isEmpty } }
+extension DevLoaded where Value: LoadEmptiness {
+    /// Every repository the read tried failed, and nothing was found.
+    var failedEntirely: Bool { value.isEmptyForLoad && succeeded == 0 && !errors.isEmpty }
+}
+
+/// Rows and failures collected from several threads. Once closed it takes
+/// nothing more, so a read that ran past its deadline cannot change what was
+/// already shown.
 private final class Gathered<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
+    private let total: Int
+    private var cursor = 0
+    private var finished = 0
+    private var succeeded = 0
+    private var closed = false
+    private var lastPublished = Date.distantPast
     private var rows: [T] = []
     private var errors: [String] = []
 
+    init(total: Int) { self.total = total }
+
+    /// The next repository to read, or nil when none is left or time ran out.
+    func next() -> Int? {
+        lock.withLock {
+            guard !closed, cursor < total else { return nil }
+            defer { cursor += 1 }
+            return cursor
+        }
+    }
+
     func add(_ result: Result<[T], Error>, from repo: String) {
         lock.withLock {
+            guard !closed else { return }
+            finished += 1
             switch result {
-            case .success(let found): rows += found
+            case .success(let found):
+                succeeded += 1
+                rows += found
             case .failure(let error): errors.append("\(repo): \(error.localizedDescription)")
             }
         }
     }
 
-    var result: ([T], [String]) { lock.withLock { (rows, errors.sorted()) } }
+    /// What was read so far, at most once every `interval` seconds.
+    func snapshotIfDue(every interval: TimeInterval) -> ([T], [String])? {
+        lock.withLock {
+            guard !closed, Date().timeIntervalSince(lastPublished) >= interval else { return nil }
+            lastPublished = Date()
+            return (rows, errors.sorted())
+        }
+    }
+
+    /// Stops taking results. Repositories still being read are one more failure.
+    func close(deadline: TimeInterval) -> (rows: [T], errors: [String], succeeded: Int) {
+        lock.withLock {
+            closed = true
+            var all = errors
+            let unread = total - finished
+            if unread > 0 {
+                all.append("\(unread) \(unread == 1 ? "repository was" : "repositories were") not read within \(Int(deadline)) seconds")
+            }
+            return (rows, all.sorted(), succeeded)
+        }
+    }
+}
+
+/// Lets the first of two racing finishers through.
+private final class LinkOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+    func first() -> Bool { lock.withLock { defer { taken = true }; return !taken } }
+}
+
+struct LinkTimeout: LocalizedError {
+    var seconds: TimeInterval
+    var errorDescription: String? { "The host did not answer within \(Int(seconds)) seconds." }
 }
 
 /// Views an app adds to the Development tab. DevMate knows nothing about
@@ -101,6 +175,10 @@ public final class DevelopmentModel: ObservableObject {
     private let cache: DiskCache?
     private let defaults: UserDefaults
     private let home: URL
+    /// The longest a list read takes in all. A repository not read by then is
+    /// reported as a failure, and what was read shows.
+    private let loadDeadline: TimeInterval
+    private let linkTimeout: TimeInterval
 
     /// Opens a plain shell lane in a pull request's checkout.
     public var onOpenCheckout: ((DevRepo, SafeLaneRequest, URL) -> Void)?
@@ -119,6 +197,11 @@ public final class DevelopmentModel: ObservableObject {
     @Published private(set) var runs = DevLoaded<[DevPipelineRun]>(value: [])
     @Published private(set) var pulls = DevLoaded<[DevPullRequest]>(value: [])
     @Published private(set) var skills = DevLoaded<[SkillCatalog.Skill]>(value: [])
+
+    /// The item a link named, and how reading it is going. Separate from the lists.
+    @Published public private(set) var link: DevLinkState?
+    @Published private(set) var linked: DevLinkedItem?
+    private var linkToken = 0
 
     @Published var selectedCommit: DevCommit.ID?
     @Published public var selectedRun: DevPipelineRun.ID?
@@ -139,7 +222,10 @@ public final class DevelopmentModel: ObservableObject {
                 repoSlots: RepoWorkspaceSlots = RepoWorkspaceSlots(), slots: DevelopmentSlots = DevelopmentSlots(),
                 repoOrder: [String] = [],
                 defaults: UserDefaults = .standard,
-                home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+                home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                loadDeadline: TimeInterval = 90, linkTimeout: TimeInterval = 25) {
+        self.loadDeadline = loadDeadline
+        self.linkTimeout = linkTimeout
         self.provider = provider
         self.cache = cache
         self.slots = slots
@@ -232,19 +318,36 @@ public final class DevelopmentModel: ObservableObject {
         }
     }
 
-    /// One list from every repository. A repository that fails is named in
-    /// the errors, and the rest still show.
-    private func gather<T: Sendable>(_ read: @escaping @Sendable (any DevelopmentProvider, DevRepo) throws -> [T]) async
-        -> ([T], [String]) {
+    /// One list from every repository, within `loadDeadline`. A repository that
+    /// fails or is not read in time is named in the errors, and the rest still
+    /// show. `progress` gets what was read so far, about once a second.
+    private func gather<T: Sendable>(progress: @escaping @MainActor @Sendable ([T], [String]) -> Void,
+                                     _ read: @escaping @Sendable (any DevelopmentProvider, DevRepo) throws -> [T]) async
+        -> (rows: [T], errors: [String], succeeded: Int) {
         let provider = self.provider
         let targets = hostedRepos
+        let deadline = loadDeadline
         return await Self.offMain {
-            let gathered = Gathered<T>()
-            DispatchQueue.concurrentPerform(iterations: targets.count) { index in
-                let repo = targets[index]
-                gathered.add(Result { try read(provider, repo) }, from: repo.name)
+            let gathered = Gathered<T>(total: targets.count)
+            let group = DispatchGroup()
+            let workers = min(targets.count, max(4, min(12, ProcessInfo.processInfo.activeProcessorCount)))
+            for _ in 0..<workers {
+                group.enter()
+                // Their own threads: a link's read never waits behind these.
+                Thread.detachNewThread {
+                    while let index = gathered.next() {
+                        let repo = targets[index]
+                        gathered.add(Result { try read(provider, repo) }, from: repo.name)
+                        if let (rows, errors) = gathered.snapshotIfDue(every: 1) {
+                            Task { @MainActor in progress(rows, errors) }
+                        }
+                    }
+                    group.leave()
+                }
             }
-            return gathered.result
+            _ = group.wait(timeout: .now() + deadline)
+            let result = gathered.close(deadline: deadline)
+            return (result.rows, result.errors, result.succeeded)
         }
     }
 
@@ -264,10 +367,14 @@ public final class DevelopmentModel: ObservableObject {
         guard !commits.isLoading, force || commits.isStale else { return }
         commits.isLoading = true
         Task {
-            let (rows, errors) = await gather { provider, repo in try provider.commits(in: repo) }
-            let sorted = rows.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-            commits = commits.finished(with: sorted, errors: errors)
-            cache?.save(sorted, key: "development.commits")
+            let newest: @Sendable ([DevCommit]) -> [DevCommit] = { $0.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) } }
+            let found = await gather(progress: { [weak self] rows, errors in
+                guard let self, self.commits.isLoading else { return }
+                self.commits = self.commits.partial(rows: newest(rows), errors: errors)
+            }) { provider, repo in try provider.commits(in: repo) }
+            let sorted = newest(found.rows)
+            commits = commits.finished(with: sorted, errors: found.errors, succeeded: found.succeeded)
+            if !commits.failedEntirely { cache?.save(sorted, key: "development.commits") }
         }
     }
 
@@ -275,10 +382,14 @@ public final class DevelopmentModel: ObservableObject {
         guard !runs.isLoading, force || runs.isStale else { return }
         runs.isLoading = true
         Task {
-            let (rows, errors) = await gather { provider, repo in try provider.runs(in: repo) }
-            let sorted = rows.sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) }
-            runs = runs.finished(with: sorted, errors: errors)
-            cache?.save(sorted, key: "development.runs")
+            let newest: @Sendable ([DevPipelineRun]) -> [DevPipelineRun] = { $0.sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) } }
+            let found = await gather(progress: { [weak self] rows, errors in
+                guard let self, self.runs.isLoading else { return }
+                self.runs = self.runs.partial(rows: newest(rows), errors: errors)
+            }) { provider, repo in try provider.runs(in: repo) }
+            let sorted = newest(found.rows)
+            runs = runs.finished(with: sorted, errors: found.errors, succeeded: found.succeeded)
+            if !runs.failedEntirely { cache?.save(sorted, key: "development.runs") }
         }
     }
 
@@ -286,10 +397,14 @@ public final class DevelopmentModel: ObservableObject {
         guard !pulls.isLoading, force || pulls.isStale else { return }
         pulls.isLoading = true
         Task {
-            let (rows, errors) = await gather { provider, repo in try provider.pullRequests(in: repo) }
-            let sorted = rows.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-            pulls = pulls.finished(with: sorted, errors: errors)
-            cache?.save(sorted, key: "development.pulls")
+            let newest: @Sendable ([DevPullRequest]) -> [DevPullRequest] = { $0.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) } }
+            let found = await gather(progress: { [weak self] rows, errors in
+                guard let self, self.pulls.isLoading else { return }
+                self.pulls = self.pulls.partial(rows: newest(rows), errors: errors)
+            }) { provider, repo in try provider.pullRequests(in: repo) }
+            let sorted = newest(found.rows)
+            pulls = pulls.finished(with: sorted, errors: found.errors, succeeded: found.succeeded)
+            if !pulls.failedEntirely { cache?.save(sorted, key: "development.pulls") }
         }
     }
 
@@ -312,32 +427,42 @@ public final class DevelopmentModel: ObservableObject {
     private func matchesRepo(_ repoID: String) -> Bool { repoFilter.map { $0 == repoID } ?? true }
     private var needle: String { search.trimmingCharacters(in: .whitespaces).lowercased() }
 
+    /// The link's item goes first when the list does not hold it, unless the
+    /// person has narrowed the list.
+    private var showsLinkedItem: Bool { repoFilter == nil && needle.isEmpty }
+
     var visibleCommits: [DevCommit] {
-        commits.value.filter { commit in
+        var rows = commits.value.filter { commit in
             matchesRepo(commit.repoID) && (needle.isEmpty
                 || commit.message.lowercased().contains(needle)
                 || (commit.author ?? "").lowercased().contains(needle)
                 || commit.sha.hasPrefix(needle))
         }
+        if showsLinkedItem, let commit = linkedCommit, !rows.contains(where: { $0.id == commit.id }) { rows.insert(commit, at: 0) }
+        return rows
     }
 
     var visibleRuns: [DevPipelineRun] {
-        runs.value.filter { run in
+        var rows = runs.value.filter { run in
             matchesRepo(run.repoID) && (runStateFilter.map { run.state == $0 } ?? true) && (needle.isEmpty
                 || run.title.lowercased().contains(needle)
                 || run.pipeline.lowercased().contains(needle)
                 || (run.branch ?? "").lowercased().contains(needle))
         }
+        if showsLinkedItem, runStateFilter == nil, let run = linkedRun, !rows.contains(where: { $0.id == run.id }) { rows.insert(run, at: 0) }
+        return rows
     }
 
     var visiblePulls: [DevPullRequest] {
-        pulls.value.filter { pull in
+        var rows = pulls.value.filter { pull in
             matchesRepo(pull.repoID) && (needle.isEmpty
                 || pull.title.lowercased().contains(needle)
                 || "\(pull.number)" == needle.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
                 || (pull.author ?? "").lowercased().contains(needle)
                 || (pull.headBranch ?? "").lowercased().contains(needle))
         }
+        if showsLinkedItem, let pull = linkedPull, !rows.contains(where: { $0.id == pull.id }) { rows.insert(pull, at: 0) }
+        return rows
     }
 
     var visibleSkills: [SkillCatalog.Skill] {
@@ -347,9 +472,9 @@ public final class DevelopmentModel: ObservableObject {
         }
     }
 
-    var commit: DevCommit? { commits.value.first { $0.id == selectedCommit } }
-    public var run: DevPipelineRun? { runs.value.first { $0.id == selectedRun } }
-    public var pull: DevPullRequest? { pulls.value.first { $0.id == selectedPull } }
+    var commit: DevCommit? { commits.value.first { $0.id == selectedCommit } ?? linkedCommit.flatMap { $0.id == selectedCommit ? $0 : nil } }
+    public var run: DevPipelineRun? { runs.value.first { $0.id == selectedRun } ?? linkedRun.flatMap { $0.id == selectedRun ? $0 : nil } }
+    public var pull: DevPullRequest? { pulls.value.first { $0.id == selectedPull } ?? linkedPull.flatMap { $0.id == selectedPull ? $0 : nil } }
     var skill: SkillCatalog.Skill? { skills.value.first { $0.id == selectedSkill } }
 
     /// The address of what is selected in the open segment.
@@ -359,6 +484,149 @@ public final class DevelopmentModel: ObservableObject {
         case .commits: return commit?.url
         case .pipelines: return run?.url
         case .pullRequests: return pull?.url
+        }
+    }
+
+
+    // MARK: Links
+
+    public struct DevLinkState: Equatable, Sendable {
+        public enum Phase: Equatable, Sendable {
+            case reading
+            case shown
+            case failed(String)
+        }
+
+        public var address: DevItemAddress
+        public var phase: Phase
+    }
+
+    private var linkedPull: DevPullRequest? { if case .pull(let item)? = linked { item } else { nil } }
+    private var linkedCommit: DevCommit? { if case .commit(let item)? = linked { item } else { nil } }
+    private var linkedRun: DevPipelineRun? { if case .run(let item)? = linked { item } else { nil } }
+
+    /// The last two parts of a remote, in lower case, so `owner/repo`, a clone
+    /// address and `Project/Repo` compare alike.
+    static func remoteKey(_ remote: String) -> String {
+        var text = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasSuffix(".git") { text.removeLast(4) }
+        let parts = text.replacingOccurrences(of: ":", with: "/").split(separator: "/").map(String.init)
+        return parts.suffix(2).joined(separator: "/").lowercased()
+    }
+
+    /// The listed repository a link names, or a stand-in for one the app does
+    /// not list, so its item still reads.
+    func repo(for address: DevItemAddress) -> DevRepo {
+        let key = Self.remoteKey(address.remote)
+        if let found = hostedRepos.first(where: { Self.remoteKey($0.remote ?? "") == key }) { return found }
+        return DevRepo(id: "link:" + address.remote, name: address.repoName, path: "", remote: address.remote,
+                       provider: provider.kind)
+    }
+
+    /// Shows what a link names: switches to its segment and reads that one
+    /// item, apart from the list, which loads as it always does. The item
+    /// appears as soon as it arrives. If it cannot be read within `linkTimeout`
+    /// seconds, `link` says why, and `retryLink()` tries again.
+    public func openLink(_ address: DevItemAddress) {
+        linkToken += 1
+        let token = linkToken
+        linked = nil
+        // Whatever was selected before is not what the link names, and its
+        // details must not stay on screen while the item is read.
+        clearSelection()
+        let target: Segment = switch address.kind {
+        case .pull: .pullRequests
+        case .commit: .commits
+        case .run: .pipelines
+        }
+        repoFilter = nil
+        search = ""
+        guard segments.contains(target) else {
+            link = DevLinkState(address: address, phase: .failed("This host cannot show \(address.title)."))
+            return
+        }
+        segment = target
+        link = DevLinkState(address: address, phase: .reading)
+        let repo = repo(for: address)
+        let provider = self.provider
+        let timeout = linkTimeout
+        Task {
+            let result = await Self.readItem(within: timeout) { try provider.item(at: address, in: repo) }
+            guard token == linkToken else { return }
+            switch result {
+            case .success(let item): show(item, for: address)
+            case .failure(let error):
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                link = DevLinkState(address: address, phase: .failed(message))
+            }
+        }
+    }
+
+    private func show(_ item: DevLinkedItem, for address: DevItemAddress) {
+        var item = item
+        // A build names no repository; the listed one with its name takes it.
+        if case .run(var run) = item {
+            let project = address.remote.split(separator: "/").first.map(String.init) ?? ""
+            let key = Self.remoteKey(project + "/" + run.repo)
+            if let found = hostedRepos.first(where: { Self.remoteKey($0.remote ?? "") == key }) {
+                run.repoID = found.id
+                run.repo = found.name
+                item = .run(run)
+            }
+        }
+        linked = item
+        link = DevLinkState(address: address, phase: .shown)
+        switch item {
+        case .pull(let pull): selectedPull = pull.id
+        case .commit(let commit): selectedCommit = commit.id
+        case .run(let run): selectedRun = run.id
+        }
+    }
+
+    /// Reads the link's item again after it failed.
+    public func retryLink() {
+        guard let address = link?.address else { return }
+        openLink(address)
+    }
+
+    /// For the app's refresh command: a failed link is tried again.
+    public func retryLinkIfFailed() {
+        if case .failed? = link?.phase { retryLink() }
+    }
+
+    public func dismissLink() {
+        linkToken += 1
+        if let item = linked {
+            switch item {
+            case .pull(let pull): if selectedPull == pull.id { selectedPull = nil }
+            case .commit(let commit): if selectedCommit == commit.id { selectedCommit = nil }
+            case .run(let run): if selectedRun == run.id { selectedRun = nil }
+            }
+        }
+        link = nil
+        linked = nil
+    }
+
+    /// Selects nothing in Pulls, Commits and Pipelines, so no details show.
+    public func clearSelection() {
+        selectedPull = nil
+        selectedCommit = nil
+        selectedRun = nil
+    }
+
+    /// Runs a blocking read on a thread of its own and gives up waiting after
+    /// `seconds`. The read is not interrupted, but its answer is dropped.
+    nonisolated static func readItem<T: Sendable>(within seconds: TimeInterval,
+                                                  _ work: @escaping @Sendable () throws -> T) async -> Result<T, Error> {
+        await withCheckedContinuation { continuation in
+            let once = LinkOnce()
+            Thread.detachNewThread {
+                let result = Result { try work() }
+                if once.first() { continuation.resume(returning: result) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+                if once.first() { continuation.resume(returning: .failure(LinkTimeout(seconds: seconds))) }
+            }
         }
     }
 

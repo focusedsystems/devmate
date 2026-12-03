@@ -42,6 +42,27 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         }
     }
 
+    public func item(at address: DevItemAddress, in repo: DevRepo) throws -> DevLinkedItem {
+        let (gh, name) = client(repo)
+        switch address.kind {
+        case .pull:
+            guard let number = Int(address.item) else { throw GitHubCLIError("\(address.title) is not a pull request number.") }
+            return .pull(Self.pull(try gh.pullRequest(repo: name, number: number), repo: repo))
+        case .commit:
+            guard Self.isHex(address.item) else { throw GitHubCLIError("\(address.item) is not a commit hash.") }
+            let row = try gh.commit(repo: name, sha: address.item)
+            return .commit(DevCommit(repoID: repo.id, repo: repo.name, sha: row.sha, message: row.message,
+                                     author: row.authorName ?? row.authorLogin, date: row.date, url: row.url))
+        case .run:
+            guard let id = Int(address.item) else { throw GitHubCLIError("\(address.item) is not a run id.") }
+            return .run(Self.run(try gh.workflowRun(repo: name, id: id), repo: repo))
+        }
+    }
+
+    static func isHex(_ text: String) -> Bool {
+        (7...40).contains(text.count) && text.allSatisfy { "0123456789abcdefABCDEF".contains($0) }
+    }
+
     public func mergedHeads(in repo: DevRepo, base: String) throws -> Set<String> {
         let (gh, name) = client(repo)
         return try gh.mergedHeads(repo: name, base: base)
