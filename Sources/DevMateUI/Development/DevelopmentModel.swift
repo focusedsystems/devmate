@@ -531,6 +531,9 @@ public final class DevelopmentModel: ObservableObject {
         linkToken += 1
         let token = linkToken
         linked = nil
+        // Whatever was selected before is not what the link names, and its
+        // details must not stay on screen while the item is read.
+        clearSelection()
         let target: Segment = switch address.kind {
         case .pull: .pullRequests
         case .commit: .commits
@@ -593,8 +596,22 @@ public final class DevelopmentModel: ObservableObject {
 
     public func dismissLink() {
         linkToken += 1
+        if let item = linked {
+            switch item {
+            case .pull(let pull): if selectedPull == pull.id { selectedPull = nil }
+            case .commit(let commit): if selectedCommit == commit.id { selectedCommit = nil }
+            case .run(let run): if selectedRun == run.id { selectedRun = nil }
+            }
+        }
         link = nil
         linked = nil
+    }
+
+    /// Selects nothing in Pulls, Commits and Pipelines, so no details show.
+    public func clearSelection() {
+        selectedPull = nil
+        selectedCommit = nil
+        selectedRun = nil
     }
 
     /// Runs a blocking read on a thread of its own and gives up waiting after

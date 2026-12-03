@@ -263,4 +263,88 @@ final class LinkedItemTests: XCTestCase {
         await wait { development.commits.loadedAt != nil }
         XCTAssertEqual(development.commits.value.count, 2)
     }
+
+    func testAnOldSelectionIsClearedWhileTheLinkLoadsAndNeverShownAsTheLinkedItem() async {
+        let provider = LinkProvider()
+        let development = model(provider)
+        development.load(.pullRequests, force: true)
+        await wait { development.pulls.loadedAt != nil }
+        development.selectedPull = "example/two#1"
+        development.selectedCommit = "example/two@abc1234"
+        development.selectedRun = "example/two/9"
+        XCTAssertEqual(development.pull?.repo, "two")
+
+        provider.itemDelay = 0.4
+        development.openLink(pull())
+        XCTAssertEqual(development.link?.phase, .reading)
+        XCTAssertNil(development.selectedPull)
+        XCTAssertNil(development.selectedCommit)
+        XCTAssertNil(development.selectedRun)
+        XCTAssertNil(development.pull)
+
+        await wait { development.link?.phase == .shown }
+        XCTAssertEqual(development.selectedPull, "example/one#7")
+        XCTAssertEqual(development.pull?.number, 7)
+        XCTAssertEqual(development.pull?.repo, "one")
+    }
+
+    func testAFailedLinkLeavesNoOldItemShown() async {
+        let provider = LinkProvider()
+        let development = model(provider)
+        development.load(.pullRequests, force: true)
+        await wait { development.pulls.loadedAt != nil }
+        development.selectedPull = "example/two#1"
+        provider.itemError = ItemFailure()
+        development.openLink(pull())
+        await wait { development.link?.phase != .reading }
+        XCTAssertEqual(development.link?.phase, .failed("Nothing there."))
+        XCTAssertNil(development.selectedPull)
+        XCTAssertNil(development.pull)
+    }
+
+    func testAListThatFinishesLaterDoesNotBringTheOldSelectionBack() async {
+        let provider = LinkProvider()
+        let development = model(provider)
+        development.load(.pullRequests, force: true)
+        await wait { development.pulls.loadedAt != nil }
+        development.selectedPull = "example/two#1"
+
+        provider.blockLists = true
+        development.load(.pullRequests, force: true)
+        development.openLink(pull())
+        await wait { development.link?.phase == .shown }
+        XCTAssertEqual(development.pull?.number, 7)
+        provider.listGate.signal()
+        provider.listGate.signal()
+        await wait { !development.pulls.isLoading }
+        XCTAssertEqual(development.selectedPull, "example/one#7")
+        XCTAssertEqual(development.pull?.number, 7)
+        XCTAssertEqual(development.pull?.repo, "one")
+    }
+
+    func testThePersonCanChooseAnotherRowAfterTheLinkOpens() async {
+        let development = model(LinkProvider())
+        development.load(.pullRequests, force: true)
+        await wait { development.pulls.loadedAt != nil }
+        development.openLink(pull())
+        await wait { development.link?.phase == .shown }
+        XCTAssertEqual(development.pull?.number, 7)
+
+        development.selectedPull = "example/two#1"
+        XCTAssertEqual(development.pull?.repo, "two")
+        XCTAssertEqual(development.pull?.number, 1)
+
+        development.selectedPull = "example/one#7"
+        XCTAssertEqual(development.pull?.number, 7)
+    }
+
+    func testDismissingAShownLinkClearsItsDetails() async {
+        let development = model(LinkProvider())
+        development.openLink(pull("example/elsewhere", "9"))
+        await wait { development.link?.phase == .shown }
+        development.dismissLink()
+        XCTAssertNil(development.selectedPull)
+        XCTAssertNil(development.pull)
+        XCTAssertTrue(development.visiblePulls.isEmpty)
+    }
 }
