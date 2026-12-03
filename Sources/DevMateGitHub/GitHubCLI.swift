@@ -38,8 +38,9 @@ public struct GitHubCLI: Sendable {
         return result.output
     }
 
-    func decode<T: Decodable>(_ type: T.Type, _ arguments: [String], directory: URL? = nil) throws -> T {
-        let output = try run(arguments, directory: directory)
+    func decode<T: Decodable>(_ type: T.Type, _ arguments: [String], directory: URL? = nil,
+                              timeout: TimeInterval = 40) throws -> T {
+        let output = try run(arguments, directory: directory, timeout: timeout)
         do {
             return try GitHubJSON.decoder.decode(T.self, from: Data(output.utf8))
         } catch {
@@ -55,6 +56,32 @@ public struct GitHubCLI: Sendable {
             GitHubCommit(repo: repo, sha: $0.sha, message: $0.commit.message, authorName: $0.commit.author?.name,
                          authorLogin: $0.author?.login, date: $0.commit.author?.date, url: $0.html_url)
         }
+    }
+
+    /// How long a link waits for the one item it names.
+    public static let itemTimeout: TimeInterval = 20
+
+    /// One pull request, open or not, by number.
+    public func pullRequest(repo: String, number: Int) throws -> GitHubPullRequest {
+        var row = try decode(GitHubPullRequest.self, ["pr", "view", "\(number)", "-R", slug(repo), "--json", Self.pullFields],
+                             timeout: Self.itemTimeout)
+        row.repo = repo
+        return row
+    }
+
+    /// One commit by hash; `gh` takes a short one.
+    public func commit(repo: String, sha: String) throws -> GitHubCommit {
+        let row = try decode(RESTCommit.self, ["api", "repos/\(slug(repo))/commits/\(sha)"], timeout: Self.itemTimeout)
+        return GitHubCommit(repo: repo, sha: row.sha, message: row.commit.message, authorName: row.commit.author?.name,
+                            authorLogin: row.author?.login, date: row.commit.author?.date, url: row.html_url)
+    }
+
+    /// One workflow run by id.
+    public func workflowRun(repo: String, id: Int) throws -> WorkflowRun {
+        var row = try decode(WorkflowRun.self, ["run", "view", "\(id)", "-R", slug(repo), "--json", Self.runFields],
+                             timeout: Self.itemTimeout)
+        row.repo = repo
+        return row
     }
 
     static let runFields = "databaseId,displayTitle,workflowName,headBranch,event,status,conclusion,createdAt,startedAt,updatedAt,url,number,attempt"

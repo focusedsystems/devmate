@@ -87,9 +87,9 @@ public struct AzureCLI: Sendable {
 
     func decode<T: Decodable>(_ type: T.Type, project: String?, team: String? = nil, path: String, query: [(String, String)] = [],
                               method: String = "GET", body: String? = nil, contentType: String? = nil,
-                              apiVersion: String = AzureCLI.apiVersion) throws -> T {
+                              apiVersion: String = AzureCLI.apiVersion, timeout: TimeInterval = 40) throws -> T {
         let output = try request(method: method, project: project, team: team, path: path, query: query, body: body,
-                                 contentType: contentType, apiVersion: apiVersion)
+                                 contentType: contentType, apiVersion: apiVersion, timeout: timeout)
         return try AzureJSON.decode(type, from: output)
     }
 

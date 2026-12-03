@@ -139,6 +139,8 @@ struct DevPipelinesView: View {
     private var emptyState: some View {
         if model.runs.isLoading {
             ProgressView("Reading runs…")
+        } else if model.runs.failedEntirely {
+            DevReadFailure(what: "Runs", errors: model.runs.errors) { model.load(.pipelines, force: true) }
         } else {
             ContentUnavailableView("No Runs", systemImage: "gearshape.2", description: Text("No runs match."))
         }
