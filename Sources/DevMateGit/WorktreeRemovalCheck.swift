@@ -65,6 +65,9 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
         /// Detached at a commit in the default branch. It may be a checkout
         /// something runs from, so it is not proof of a finished task.
         case detachedOnDefault
+        /// Its branch was deleted while the worktree still had it checked out,
+        /// so there is no commit to compare its files with.
+        case branchMissing
         /// A check could not run.
         case unknown
     }
@@ -84,6 +87,7 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
 
         public static let defaultRebuildable: Set<String> = [
             ".build", ".swiftpm", "DerivedData", "node_modules", "__pycache__", ".pytest_cache", ".DS_Store",
+            ".ruff_cache", ".mypy_cache", ".next", "dist", "tsconfig.tsbuildinfo", ".hugo_build.lock",
             // Only when ignored. A repository that keeps it has it committed.
             "Package.resolved",
         ]
@@ -167,6 +171,12 @@ public struct WorktreeRemovalCheck: Codable, Sendable, Equatable {
         }
         guard let head = worktree.head else {
             keep(.unknown, "Could not read its commit")
+            return check
+        }
+        // git lists a worktree whose branch was deleted with a HEAD of zeros.
+        guard head.contains(where: { $0 != "0" }) else {
+            check.head = nil
+            keep(.branchMissing, "Its branch \(worktree.branch ?? "") no longer exists, so nothing shows what its files held")
             return check
         }
 

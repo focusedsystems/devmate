@@ -309,6 +309,58 @@ final class WorktreeRemovalCheckTests: XCTestCase {
         }
     }
 
+    func testABranchDeletedUnderAWorktreeIsForReview() async throws {
+        let folder = try addWorktree("orphan")
+        // git refuses `branch -D` for a checked-out branch, but an older
+        // cleanup deleted the ref directly.
+        try git(repo, "update-ref", "-d", "refs/heads/orphan")
+        let result = try await check(folder, merged: .known([]))
+        XCTAssertEqual(reasons(result), [.branchMissing])
+        XCTAssertEqual(result.outcome, .review)
+        XCTAssertNil(result.head)
+        XCTAssertFalse(result.keep.contains { $0.detail.contains("0000") }, "\(result.keep)")
+    }
+
+    func testCommonBuildCachesDoNotKeepIt() async throws {
+        let folder = try addWorktree("caches")
+        try write(repo, ".git/info/exclude", ".ruff_cache/\n.next/\ndist/\ntsconfig.tsbuildinfo\n.hugo_build.lock\n.envrc\n")
+        for name in [".ruff_cache", ".next", "dist"] {
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true)
+            try write(folder, name + "/out", "x")
+        }
+        try write(folder, "tsconfig.tsbuildinfo", "{}")
+        try write(folder, ".hugo_build.lock", "")
+        let built = try await check(folder)
+        XCTAssertTrue(built.isRemovable, "\(built.keep)")
+
+        try write(folder, ".envrc", "x")
+        let other = try await check(folder)
+        XCTAssertEqual(reasons(other), [.ignoredFiles])
+    }
+
+    func testAJobsLogIsNotReadAsOneOfItsScripts() throws {
+        let jobs = base.appendingPathComponent("log-jobs")
+        try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
+        try write(base, "run.sh", "echo run\n")
+        try write(base, "job.log", "cleaned /tmp/widget/.worktrees/mentioned\n")
+        let job: [String: Any] = ["ProgramArguments": ["/bin/sh", base.path + "/run.sh"],
+                                  "StandardOutPath": base.path + "/job.log"]
+        try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0)
+            .write(to: jobs.appendingPathComponent("job.plist"))
+        guard case .known(let texts) = FolderReferences.read(jobs: [jobs.path], links: []) else {
+            return XCTFail("Could not read the references")
+        }
+        XCTAssertFalse(FolderReferences.name("/tmp/widget/.worktrees/mentioned", in: texts))
+    }
+
+    func testANameMustStartAtAnEdge() {
+        let texts = ["exec \"$HOME/Developer/Setup/.worktrees/nightly-runner/run\""]
+        XCTAssertTrue(FolderReferences.name("/x/Setup/.worktrees/nightly-runner", in: texts))
+        XCTAssertFalse(FolderReferences.name("/x/Setup/.claude/worktrees/nightly-runner", in: texts))
+        XCTAssertFalse(FolderReferences.name("/x/Setup/.worktrees/runner", in: texts))
+        XCTAssertTrue(FolderReferences.name("/x/a/worktrees/b", in: ["worktrees/b x worktrees/b"]))
+    }
+
     func testOnlyThisClonesWorktreeFoldersCanBeOpened() async throws {
         let folder = try addWorktree("real")
         let opened = await clone.verifiedWorktreeFolder(folder.path)
