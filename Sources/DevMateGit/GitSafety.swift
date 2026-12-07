@@ -8,7 +8,7 @@ enum GitSafety {
     /// selection, so nothing in the clone's config may run a program.
     static let readCommands: Set<String> = [
         "status", "log", "diff", "show", "format-patch", "grep", "ls-files", "for-each-ref", "branch",
-        "rev-parse", "rev-list", "show-ref", "symbolic-ref", "worktree", "config", "check-ref-format",
+        "rev-parse", "rev-list", "merge-base", "show-ref", "symbolic-ref", "worktree", "config", "check-ref-format",
     ]
 
     static let networkCommands: Set<String> = ["fetch", "pull", "push"]

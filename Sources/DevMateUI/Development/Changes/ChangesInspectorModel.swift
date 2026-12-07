@@ -1,0 +1,275 @@
+import AppKit
+import DevMateCore
+import DevMateGit
+import Foundation
+import SwiftUI
+
+/// One diff, ready to draw: parsed, coloured and capped, off the main thread.
+struct PreparedDiff: Equatable {
+    struct Row: Identifiable, Equatable {
+        enum Kind { case context, addition, deletion, note }
+        let id: Int
+        let kind: Kind
+        let old: Int?
+        let new: Int?
+        let text: AttributedString
+    }
+
+    struct Hunk: Identifiable, Equatable {
+        let id: Int
+        let header: String
+        let rows: [Row]
+    }
+
+    var hunks: [Hunk] = []
+    /// What to say when there are no hunks: binary, renamed without edits, empty.
+    var emptyReason: String?
+    /// Rows left out past the cap.
+    var omittedRows = 0
+
+    static let rowCap = 3000
+}
+
+@MainActor
+public final class ChangesInspectorModel: ObservableObject {
+    public enum Phase: Equatable {
+        case loading
+        case ready(BranchChanges)
+        case notRepository
+        case failed(String)
+    }
+
+    public enum DiffPhase: Equatable {
+        case none
+        case loading
+        case failed(String)
+        case ready
+    }
+
+    @Published public private(set) var phase: Phase = .loading
+    @Published public var scope: ChangeScope = .allChanges {
+        didSet { if scope != oldValue { selection = nil; refresh(force: true) } }
+    }
+    /// The selected file's path. Choosing a file shows its diff below.
+    @Published public var selection: String? {
+        didSet { if selection != oldValue { loadDiff() } }
+    }
+    @Published public private(set) var diffPhase: DiffPhase = .none
+    @Published private(set) var diff = PreparedDiff()
+    /// Folders the person collapsed; every other folder is open.
+    @Published var collapsed: Set<String> = []
+    /// The hunk the navigation last moved to.
+    @Published var hunkIndex = -1
+
+    private var source: ChangesSource
+    private var watcher: ChangesWatcher?
+    private var refreshTask: Task<Void, Never>?
+    private var diffTask: Task<Void, Never>?
+    private var pending = false
+    private var lastStart = Date.distantPast
+    private var running = false
+    private var active = true
+    private var dirty = false
+
+    /// The fewest seconds between two reads while files keep changing.
+    static let minimumInterval: TimeInterval = 1.5
+
+    public init(source: ChangesSource) {
+        self.source = source
+    }
+
+    public var changes: BranchChanges? {
+        if case .ready(let changes) = phase { return changes }
+        return nil
+    }
+
+    var tree: [ChangeTreeNode] { changes.map { ChangeTree.build($0.files) } ?? [] }
+    var selectedFile: ChangedFile? { changes?.files.first { $0.path == selection } }
+
+    /// Point the inspector at another checkout, such as when the lane in front changes.
+    public func use(_ source: ChangesSource) {
+        self.source = source
+        selection = nil
+        collapsed = []
+        phase = .loading
+        diffPhase = .none
+        diff = PreparedDiff()
+        restartWatching()
+        refresh(force: true)
+    }
+
+    /// Start reading and watching. Called when the inspector appears.
+    public func start() {
+        guard !running else { return }
+        running = true
+        restartWatching()
+        refresh(force: true)
+    }
+
+    /// Stop everything. A hidden inspector does no work at all.
+    public func stop() {
+        running = false
+        watcher?.stop()
+        watcher = nil
+        refreshTask?.cancel()
+        diffTask?.cancel()
+    }
+
+    /// Whether the window is in front. A window behind only notes that something changed.
+    public func setActive(_ value: Bool) {
+        active = value
+        if value, dirty { refresh(force: false) }
+    }
+
+    /// Something moved: a file event, or the agent finished a turn.
+    public func refresh(force: Bool = false) {
+        guard running else { return }
+        guard active else { dirty = true; return }
+        let wait = max(0, Self.minimumInterval - Date().timeIntervalSince(lastStart))
+        if force || wait == 0 { run() } else if !pending {
+            pending = true
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(wait))
+                self?.pending = false
+                self?.run()
+            }
+        }
+    }
+
+    private func run() {
+        dirty = false
+        lastStart = Date()
+        refreshTask?.cancel()
+        let source = source, scope = scope
+        refreshTask = Task { [weak self] in
+            do {
+                let result = try await source.changes(scope: scope)
+                guard !Task.isCancelled, let self else { return }
+                if self.phase != .ready(result) { self.phase = .ready(result) }
+                if let selection = self.selection, !result.files.contains(where: { $0.path == selection }) {
+                    self.selection = nil
+                } else if self.selection != nil {
+                    self.loadDiff(quiet: true)
+                }
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                if case RepoError.notAGitRepository = error { self.phase = .notRepository } else {
+                    self.phase = .failed(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func restartWatching() {
+        watcher?.stop()
+        watcher = nil
+        guard running else { return }
+        let source = source
+        Task { [weak self] in
+            let folders = await source.watchedFolders()
+            guard let self, self.running else { return }
+            self.watcher = ChangesWatcher(folders: folders) { [weak self] in
+                Task { @MainActor in self?.refresh() }
+            }
+        }
+    }
+
+    private func loadDiff(quiet: Bool = false) {
+        diffTask?.cancel()
+        hunkIndex = -1
+        guard let file = selectedFile, let changes else {
+            diffPhase = .none
+            diff = PreparedDiff()
+            return
+        }
+        if !quiet { diffPhase = .loading }
+        let source = source
+        diffTask = Task { [weak self] in
+            do {
+                let text = try await source.diff(of: file, in: changes)
+                let prepared = await Task.detached(priority: .userInitiated) { DiffPreparation.prepare(text, file: file) }.value
+                guard !Task.isCancelled, let self, self.selection == file.path else { return }
+                if self.diff != prepared { self.diff = prepared }
+                self.diffPhase = .ready
+            } catch {
+                guard !Task.isCancelled, let self, self.selection == file.path else { return }
+                self.diffPhase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func isExpanded(_ id: String) -> Binding<Bool> {
+        Binding(get: { !self.collapsed.contains(id) }, set: { open in
+            if open { self.collapsed.remove(id) } else { self.collapsed.insert(id) }
+        })
+    }
+
+    /// Move to the next or previous hunk; the diff view scrolls to `hunkIndex`.
+    func stepHunk(_ delta: Int) {
+        guard !diff.hunks.isEmpty else { return }
+        hunkIndex = min(max(hunkIndex + delta, 0), diff.hunks.count - 1)
+    }
+}
+
+/// Turns git's patch text into rows, with the syntax colours DevMate's editor uses.
+enum DiffPreparation {
+    static func prepare(_ text: String, file: ChangedFile) -> PreparedDiff {
+        let patch = DiffParser.parse(text)
+        let hunks = patch.files.flatMap(\.hunks)
+        guard !hunks.isEmpty else {
+            var empty = PreparedDiff()
+            if file.isBinary && file.status != .deleted { empty.emptyReason = "Binary file" }
+            else if file.status == .renamed { empty.emptyReason = "Renamed with no other change" }
+            else if text.contains("Binary files") { empty.emptyReason = "Binary file" }
+            else { empty.emptyReason = "No textual change" }
+            return empty
+        }
+        let language = CodeLanguage.detect(path: file.path, source: "")
+        var remaining = PreparedDiff.rowCap
+        var omitted = 0
+        var prepared: [PreparedDiff.Hunk] = []
+        var rowID = 0
+        for (index, hunk) in hunks.enumerated() {
+            let lines = Array(hunk.lines.prefix(max(0, remaining)))
+            omitted += hunk.lines.count - lines.count
+            remaining -= lines.count
+            let joined = lines.map(\.content).joined(separator: "\n")
+            let tokens = CodeHighlighter.tokens(in: joined, language: language)
+            var offset = 0
+            var rows: [PreparedDiff.Row] = []
+            for line in lines {
+                let length = (line.content as NSString).length
+                var text = AttributedString(line.content)
+                for token in tokens where token.range.location >= offset && NSMaxRange(token.range) <= offset + length {
+                    let local = NSRange(location: token.range.location - offset, length: token.range.length)
+                    guard let range = Range(local, in: line.content),
+                          let lower = AttributedString.Index(range.lowerBound, within: text),
+                          let upper = AttributedString.Index(range.upperBound, within: text) else { continue }
+                    text[lower..<upper].foregroundColor = color(for: token.kind)
+                }
+                offset += length + 1
+                let kind: PreparedDiff.Row.Kind
+                switch line.kind {
+                case .addition: kind = .addition
+                case .deletion: kind = .deletion
+                case .context: kind = .context
+                case .noNewline: kind = .note
+                }
+                rows.append(.init(id: rowID, kind: kind, old: line.oldLine, new: line.newLine, text: text))
+                rowID += 1
+            }
+            prepared.append(.init(id: index, header: hunk.header, rows: rows))
+            if remaining <= 0 { break }
+        }
+        return PreparedDiff(hunks: prepared, emptyReason: nil, omittedRows: omitted)
+    }
+
+    private static func color(for kind: CodeTokenKind) -> Color {
+        switch kind {
+        case .comment: Color(nsColor: .secondaryLabelColor)
+        case .string: Color(nsColor: .systemTeal)
+        case .keyword: Color(nsColor: .systemPurple)
+        case .number: Color(nsColor: .systemIndigo)
+        }
+    }
+}
