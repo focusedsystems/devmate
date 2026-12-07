@@ -340,15 +340,15 @@ struct ChangedFileMenu: View {
 
 enum ChangeColors {
     static let addition = Color(nsColor: .systemGreen)
-    static let deletion = Color(nsColor: .systemRed)
+    static let deletion = DiffColors.removedText
 
     static func status(_ status: ChangeStatus) -> Color {
         switch status {
         case .added, .untracked: Color(nsColor: .systemGreen)
         case .modified, .typeChanged: Color(nsColor: .systemBlue)
-        case .deleted: Color(nsColor: .systemRed)
+        case .deleted: DiffColors.removedGutter
         case .renamed, .copied: Color(nsColor: .systemPurple)
-        case .conflicted: Color(nsColor: .systemOrange)
+        case .conflicted: DiffColors.conflicted
         }
     }
 }
