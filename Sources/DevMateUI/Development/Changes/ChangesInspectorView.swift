@@ -7,6 +7,9 @@ import SwiftUI
 /// header, the changed files as an outline above, and the chosen file's diff
 /// below. Read only. It does its work only while it is on screen.
 public struct ChangesInspectorView: View {
+    enum Pane: Hashable { case list, diff }
+
+    @FocusState private var focus: Pane?
     @StateObject private var model: ChangesInspectorModel
     private let folder: String?
     private let pullRequest: ChangesPullRequest?
@@ -71,11 +74,10 @@ public struct ChangesInspectorView: View {
         case .failed(let message):
             ContentUnavailableView("Changes Unavailable", systemImage: "exclamationmark.triangle", description: Text(message))
         case .ready(let changes):
-            VSplitView {
-                ChangedFilesPane(model: model, changes: changes)
-                    .frame(minHeight: 150, idealHeight: 260)
-                ChangeDetailPane(model: model, changes: changes)
-                    .frame(minHeight: 150, idealHeight: 340)
+            ResizableSplit {
+                ChangedFilesPane(model: model, changes: changes, focus: $focus)
+            } bottom: {
+                ChangeDetailPane(model: model, changes: changes, focus: $focus)
             }
         }
     }
@@ -182,6 +184,7 @@ extension ChangesPullRequest.Checks {
 struct ChangedFilesPane: View {
     @ObservedObject var model: ChangesInspectorModel
     let changes: BranchChanges
+    var focus: FocusState<ChangesInspectorView.Pane?>.Binding
 
     var body: some View {
         VStack(spacing: 0) {
@@ -206,22 +209,42 @@ struct ChangedFilesPane: View {
                                                          ? "This checkout matches \(changes.base ?? "its base")."
                                                          : "Everything here is committed."))
             } else {
+                ScrollViewReader { proxy in
                 List(selection: $model.selection) {
-                    ChangeRows(nodes: model.tree, model: model)
+                    ChangeRows(nodes: model.tree, model: model, listFocused: focus.wrappedValue == .list)
                     if changes.omittedNewFiles > 0 {
                         Text("\(changes.omittedNewFiles) more new files not shown")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 }
                 .listStyle(.inset)
+                .focused(focus, equals: .list)
+                .onKeyPress(.return) { show() }
+                .onKeyPress(.space) { show() }
                 .environment(\.defaultMinListRowHeight, 22)
                 .listRowSeparator(.hidden)
                 .onCopyCommand {
                     model.selection.map { [NSItemProvider(object: $0 as NSString)] } ?? []
                 }
                 .accessibilityLabel("Changed files")
+                .onChange(of: model.selection, initial: true) { _, path in
+                    if let path {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(50))
+                            proxy.scrollTo(path, anchor: .center)
+                        }
+                    }
+                }
+                }
             }
         }
+    }
+
+    /// Return or Space: into the diff of the chosen file, where the arrows scroll it.
+    private func show() -> KeyPress.Result {
+        guard model.selection != nil else { return .ignored }
+        focus.wrappedValue = .diff
+        return .handled
     }
 
     private var totals: String {
@@ -233,12 +256,13 @@ struct ChangedFilesPane: View {
 struct ChangeRows: View {
     let nodes: [ChangeTreeNode]
     @ObservedObject var model: ChangesInspectorModel
+    var listFocused = true
 
     var body: some View {
         ForEach(nodes) { node in
             if let children = node.children {
                 DisclosureGroup(isExpanded: model.isExpanded(node.id)) {
-                    ChangeRows(nodes: children, model: model)
+                    ChangeRows(nodes: children, model: model, listFocused: listFocused)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "folder").foregroundStyle(.secondary)
@@ -250,6 +274,9 @@ struct ChangeRows: View {
             } else if let file = node.file {
                 ChangedFileRow(file: file, name: node.name)
                     .tag(file.path)
+                    // With the focus in the diff the list's own highlight turns grey; this keeps it clearly there.
+                    .listRowBackground(model.selection == file.path && !listFocused
+                                       ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : nil)
                     .contextMenu { ChangedFileMenu(file: file, root: model.changes?.root) }
             }
         }

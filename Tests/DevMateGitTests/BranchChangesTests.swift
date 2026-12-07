@@ -116,7 +116,8 @@ final class BranchChangesTests: XCTestCase {
             ChangedFile(path: "docs/guide/one.md", status: .added, insertions: 4, deletions: 0),
         ]
         let tree = ChangeTree.build(files)
-        XCTAssertEqual(tree.map(\.name), ["docs/guide", "Sources/Feature", "README.md"])
+        XCTAssertEqual(tree.map(\.name), ["docs/guide/one.md", "Sources/Feature", "README.md"])
+        XCTAssertNil(tree[0].children, "a folder with one child has no row of its own")
         XCTAssertEqual(tree[1].insertions, 12)
         XCTAssertEqual(tree[1].fileCount, 2)
         XCTAssertEqual(ChangeTree.fileOrder(tree), ["docs/guide/one.md", "Sources/Feature/A.swift", "Sources/Feature/B.swift", "README.md"])

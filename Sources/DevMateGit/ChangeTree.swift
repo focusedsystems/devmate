@@ -40,10 +40,19 @@ public enum ChangeTree {
                 var path = prefix + name
                 var display = name
                 var current = folder.folders[name]!
-                while current.files.isEmpty, current.folders.count == 1, let only = current.folders.first {
-                    path += "/" + only.key
-                    display += "/" + only.key
-                    current = only.value
+                // A folder with a single child, folder or file, gets no row of its own.
+                while true {
+                    if current.files.isEmpty, current.folders.count == 1, let only = current.folders.first {
+                        path += "/" + only.key
+                        display += "/" + only.key
+                        current = only.value
+                    } else if current.folders.isEmpty, current.files.count == 1, let only = current.files.first {
+                        return ChangeTreeNode(id: only.path, name: display + "/" + (only.path as NSString).lastPathComponent,
+                                              file: only, children: nil, insertions: only.insertions ?? 0,
+                                              deletions: only.deletions ?? 0, fileCount: 1)
+                    } else {
+                        break
+                    }
                 }
                 let children = nodes(current, prefix: path + "/")
                 return ChangeTreeNode(id: path + "/", name: display, file: nil, children: children,

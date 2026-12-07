@@ -6,10 +6,11 @@ import SwiftUI
 struct ChangeDetailPane: View {
     @ObservedObject var model: ChangesInspectorModel
     let changes: BranchChanges
+    var focus: FocusState<ChangesInspectorView.Pane?>.Binding
 
     var body: some View {
         if let file = model.selectedFile {
-            ChangeDiffView(model: model, file: file)
+            ChangeDiffView(model: model, file: file, focus: focus)
         } else {
             ChangeSummaryView(changes: changes)
         }
@@ -20,6 +21,7 @@ struct ChangeDetailPane: View {
 struct ChangeDiffView: View {
     @ObservedObject var model: ChangesInspectorModel
     let file: ChangedFile
+    var focus: FocusState<ChangesInspectorView.Pane?>.Binding
 
     var body: some View {
         VStack(spacing: 0) {
@@ -70,7 +72,7 @@ struct ChangeDiffView: View {
             if let reason = model.diff.emptyReason {
                 ContentUnavailableView(reason, systemImage: "doc")
             } else {
-                DiffRows(diff: model.diff, focus: model.hunkIndex)
+                DiffRows(diff: model.diff, focus: model.hunkIndex, paneFocus: focus)
             }
         }
     }
@@ -79,6 +81,7 @@ struct ChangeDiffView: View {
 struct DiffRows: View {
     let diff: PreparedDiff
     let focus: Int
+    var paneFocus: FocusState<ChangesInspectorView.Pane?>.Binding
     @State private var viewportWidth: CGFloat = 0
 
     var body: some View {
@@ -106,6 +109,13 @@ struct DiffRows: View {
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { viewportWidth = $0 }
             .background(Color(nsColor: .textBackgroundColor))
+            .focusable()
+            .focusEffectDisabled()
+            .focused(paneFocus, equals: .diff)
+            .onKeyPress(.escape) {
+                paneFocus.wrappedValue = .list
+                return .handled
+            }
             .onChange(of: focus) { _, new in
                 guard new >= 0 else { return }
                 withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("hunk-\(new)", anchor: .top) }
