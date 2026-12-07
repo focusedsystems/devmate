@@ -5,7 +5,7 @@ import DevMateGit
 // Modified from the original for DevMate.
 // Ported from MunkiStudio (Apache-2.0),
 // Sources/App/Features/Git/DiffView.swift. Colours are semantic so the
-// view reads in dark mode, and deletions are orange rather than red.
+// view reads in dark mode, and deletions are red.
 
 /// Tower-style structured diff view: a header card per file, then each
 /// hunk in its own card with a stat-bar header and the line table
@@ -145,7 +145,7 @@ struct GitDiffView: View {
             if deletions > 0 {
                 Text("-\(deletions)")
                     .font(.caption.monospaced())
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(Color.red)
             }
         }
     }
@@ -196,7 +196,7 @@ private struct GitDiffLineRow: View {
     private var gutterColor: Color {
         switch line.kind {
         case .addition: Color.green
-        case .deletion: Color.orange
+        case .deletion: Color.red
         case .context, .noNewline: Color.clear
         }
     }
@@ -204,7 +204,7 @@ private struct GitDiffLineRow: View {
     private var rowBackground: Color {
         switch line.kind {
         case .addition: Color.green.opacity(0.14)
-        case .deletion: Color.orange.opacity(0.14)
+        case .deletion: Color.red.opacity(0.14)
         case .context, .noNewline: Color.clear
         }
     }
