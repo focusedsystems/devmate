@@ -171,7 +171,7 @@ struct DiffRow: View {
     private var background: Color {
         switch row.kind {
         case .addition: ChangeColors.addition.opacity(0.16)
-        case .deletion: ChangeColors.deletion.opacity(0.18)
+        case .deletion: DiffColors.removedFill
         case .context, .note: .clear
         }
     }

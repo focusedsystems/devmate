@@ -44,7 +44,7 @@ struct GitStatusChip: View {
         switch kind {
         case .modified: Color(red: 0.18, green: 0.49, blue: 0.95)   // blue
         case .added: Color(red: 0.18, green: 0.66, blue: 0.31)      // green
-        case .deleted: Color(red: 0.86, green: 0.22, blue: 0.20)    // red
+        case .deleted: DiffColors.removedGutter
         case .renamed: Color(red: 0.45, green: 0.36, blue: 0.85)    // purple
         case .copied: Color(red: 0.20, green: 0.62, blue: 0.70)     // teal
         case .untracked: Color(red: 0.55, green: 0.59, blue: 0.65)  // gray

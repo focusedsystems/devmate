@@ -145,7 +145,7 @@ struct GitDiffView: View {
             if deletions > 0 {
                 Text("-\(deletions)")
                     .font(.caption.monospaced())
-                    .foregroundStyle(Color.red)
+                    .foregroundStyle(DiffColors.removedText)
             }
         }
     }
@@ -196,7 +196,7 @@ private struct GitDiffLineRow: View {
     private var gutterColor: Color {
         switch line.kind {
         case .addition: Color.green
-        case .deletion: Color.red
+        case .deletion: DiffColors.removedGutter
         case .context, .noNewline: Color.clear
         }
     }
@@ -204,7 +204,7 @@ private struct GitDiffLineRow: View {
     private var rowBackground: Color {
         switch line.kind {
         case .addition: Color.green.opacity(0.14)
-        case .deletion: Color.red.opacity(0.14)
+        case .deletion: DiffColors.removedFill
         case .context, .noNewline: Color.clear
         }
     }
