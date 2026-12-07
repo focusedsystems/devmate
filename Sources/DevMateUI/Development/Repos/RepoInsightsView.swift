@@ -361,7 +361,7 @@ enum InsightsPalette {
     static let categorical: [Color] = [.blue, .orange, .teal, .purple, .brown, .mint, .indigo]
     static let other = Color.gray
     static let added = Color.teal
-    static let removed = Color.orange
+    static let removed = Color.red
     static let commits = Color.accentColor
 }
 

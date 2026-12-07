@@ -4,8 +4,8 @@ import DevMateGit
 
 // Modified from the original for DevMate.
 // Ported from MunkiStudio (Apache-2.0),
-// Sources/App/Features/Git/GitStatusChip.swift. Deleted is orange and
-// conflicted amber here rather than red.
+// Sources/App/Features/Git/GitStatusChip.swift. Deleted is red and
+// conflicted amber.
 
 /// Tower-style status badge: a filled, color-coded rectangle with a
 /// single bold uppercase letter inside (M, A, D, R, ?, !). Replaces the
@@ -44,7 +44,7 @@ struct GitStatusChip: View {
         switch kind {
         case .modified: Color(red: 0.18, green: 0.49, blue: 0.95)   // blue
         case .added: Color(red: 0.18, green: 0.66, blue: 0.31)      // green
-        case .deleted: Color(red: 0.93, green: 0.50, blue: 0.16)    // orange
+        case .deleted: Color(red: 0.86, green: 0.22, blue: 0.20)    // red
         case .renamed: Color(red: 0.45, green: 0.36, blue: 0.85)    // purple
         case .copied: Color(red: 0.20, green: 0.62, blue: 0.70)     // teal
         case .untracked: Color(red: 0.55, green: 0.59, blue: 0.65)  // gray
