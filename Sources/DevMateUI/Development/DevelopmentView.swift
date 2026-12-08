@@ -11,6 +11,7 @@ public struct DevelopmentView: View {
     private let onRefresh: (() -> Void)?
     private let showsNavigation: Bool
     private let controls: DevMateControlsPlacement
+    private let pullFilters: AnyView?
 
     /// The lists read themselves again every two minutes and when the window
     /// becomes key, and the view has no refresh button. `onRefresh` replaces
@@ -19,8 +20,11 @@ public struct DevelopmentView: View {
     /// supplies its own control and sets `model.segment` itself.
     /// `controls: .pane` moves every control, the search field and the app's
     /// `slots.toolbar` out of the window's toolbar into a header in the view.
+    /// `pullFilters` leads the Pulls filter bar, for an app's own filters such
+    /// as a host switch; build them from `DevFilterChip` so they match.
     public init(model: DevelopmentModel, onRefresh: (() -> Void)? = nil, showsNavigation: Bool = true,
-                controls: DevMateControlsPlacement = .windowToolbar) {
+                controls: DevMateControlsPlacement = .windowToolbar, pullFilters: AnyView? = nil) {
+        self.pullFilters = pullFilters
         self.model = model
         self.onRefresh = onRefresh
         self.showsNavigation = showsNavigation
@@ -92,7 +96,7 @@ public struct DevelopmentView: View {
     private var content: some View {
         switch model.segment {
         case .repos: RepoWorkspaceView(model: model.repos, searchText: model.search)
-        case .pullRequests: DevPullsView(model: model)
+        case .pullRequests: DevPullsView(model: model, leadingFilters: pullFilters)
         case .commits: DevCommitsView(model: model)
         case .pipelines: DevPipelinesView(model: model)
         case .skills: DevSkillsView(model: model)

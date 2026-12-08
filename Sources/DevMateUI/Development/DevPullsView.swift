@@ -2,15 +2,23 @@ import DevMateCore
 import DevMateGit
 import SwiftUI
 
-/// Open pull requests across the repositories, with their checks and review
-/// state, beside a viewer for the selected one.
+/// Open pull requests across the repositories as a source list: a filter
+/// bar (the app's host switch, Mine, sort and grouping), then one row per
+/// pull request naming its repository, author and branch, beside a viewer
+/// for the selected one.
 struct DevPullsView: View {
     @ObservedObject var model: DevelopmentModel
-    @AppStorage("devmate.development.pullsFraction") private var fraction = 0.5
+    /// The app's own filters, such as a host switch, leading the filter bar.
+    var leadingFilters: AnyView?
+    @AppStorage("devmate.development.pullsFraction") private var fraction = 0.42
 
     var body: some View {
-        DetailSplitView(fraction: $fraction, showsDetail: model.pull != nil, minLeading: 380, minTrailing: 460) {
-            table
+        DetailSplitView(fraction: $fraction, showsDetail: model.pull != nil, minLeading: 340, minTrailing: 480) {
+            VStack(spacing: 0) {
+                DevPullsFilterBar(model: model, leading: leadingFilters)
+                Divider()
+                list
+            }
         } trailing: {
             if let pull = model.pull { DevPullDetailView(model: model, pull: pull).id(pull.id) }
         }
@@ -31,42 +39,24 @@ struct DevPullsView: View {
         model.pendingCheckout.map { "Review #\($0.pull.number) Before Checking It Out" } ?? ""
     }
 
-    private var table: some View {
+    private var list: some View {
         let rows = model.visiblePulls
-        return Table(rows, selection: $model.selectedPull) {
-            TableColumn("#") { (pull: DevPullRequest) in
-                Text("\(pull.number)").appFont(.body).monospacedDigit().foregroundStyle(.secondary)
+        return List(selection: $model.selectedPull) {
+            if model.pullsGroupedByRepo {
+                ForEach(model.visiblePullGroups, id: \.repo) { group in
+                    Section(isExpanded: expanded(group.repo)) {
+                        ForEach(group.pulls) { pull in row(pull, showsRepository: false) }
+                    } header: {
+                        groupHeader(group.repo, count: group.pulls.count)
+                    }
+                }
+            } else {
+                ForEach(rows) { pull in row(pull, showsRepository: true) }
             }
-            .width(min: 40, ideal: 50)
-            TableColumn("Title") { (pull: DevPullRequest) in titleCell(pull) }
-                .width(min: 200, ideal: 380)
-            TableColumn("Repository") { (pull: DevPullRequest) in
-                Text(pull.repo).appFont(.body).foregroundStyle(.secondary)
-            }
-            .width(min: 90, ideal: 120)
-            TableColumn("Author") { (pull: DevPullRequest) in
-                Text(pull.author ?? "").appFont(.body).lineLimit(1)
-            }
-            .width(min: 80, ideal: 120)
-            TableColumn("Checks") { (pull: DevPullRequest) in DevChecksLabel(checks: pull.checks) }
-                .width(min: 80, ideal: 110)
-            TableColumn("Review") { (pull: DevPullRequest) in DevReviewLabel(state: pull.review) }
-                .width(min: 90, ideal: 130)
-            TableColumn("Updated") { (pull: DevPullRequest) in
-                Text(DevWeb.relative(pull.updatedAt)).appFont(.body).foregroundStyle(.secondary)
-            }
-            .width(min: 60, ideal: 80)
         }
+        .listStyle(.sidebar)
         .contextMenu(forSelectionType: DevPullRequest.ID.self) { ids in
-            if let pull = rows.first(where: { ids.contains($0.id) }) {
-                Button("Open in Browser") { DevWeb.open(pull.url) }
-                Button("Check Out in Lane") { model.checkOutInLane(pull) }
-                    .disabled(model.isCheckingOut(pull))
-                Divider()
-                Button("Copy Link") { DevWeb.copy(pull.url) }
-                Button("Copy Branch Name") { DevWeb.copy(pull.headBranch ?? "") }
-                    .disabled(pull.headBranch == nil)
-            }
+            if let pull = rows.first(where: { ids.contains($0.id) }) { DevPullMenuItems(model: model, pull: pull) }
         } primaryAction: { ids in
             if let pull = rows.first(where: { ids.contains($0.id) }) { DevWeb.open(pull.url) }
         }
@@ -81,15 +71,29 @@ struct DevPullsView: View {
         }
     }
 
-    private func titleCell(_ pull: DevPullRequest) -> some View {
+    private func row(_ pull: DevPullRequest, showsRepository: Bool) -> some View {
+        DevPullRow(pull: pull, showsRepository: showsRepository, isMine: pull.involves(model.viewer),
+                   isCheckingOut: model.isCheckingOut(pull))
+            .tag(pull.id)
+    }
+
+    private func expanded(_ repo: String) -> Binding<Bool> {
+        Binding(get: { !model.collapsedPullGroups.contains(repo) },
+                set: { open in
+                    if open { model.collapsedPullGroups.remove(repo) } else { model.collapsedPullGroups.insert(repo) }
+                })
+    }
+
+    private func groupHeader(_ repo: String, count: Int) -> some View {
         HStack(spacing: 6) {
-            if pull.isDraft {
-                Text("Draft").appFont(.caption, weight: .medium)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.2), in: Capsule())
-            }
-            Text(pull.title).appFont(.body).lineLimit(1).help(pull.title)
-            if model.isCheckingOut(pull) { ProgressView().controlSize(.small) }
+            Text(repo)
+            Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(repo), \(count) pull requests")
+        .contextMenu {
+            Button("Expand All Groups") { model.setAllPullGroups(collapsed: false) }
+            Button("Collapse All Groups") { model.setAllPullGroups(collapsed: true) }
         }
     }
 
@@ -97,11 +101,12 @@ struct DevPullsView: View {
     private var emptyState: some View {
         if model.pulls.isLoading {
             ProgressView("Reading pull requests…")
-        } else if model.pulls.failedEntirely {
-            DevReadFailure(what: "Pull Requests", errors: model.pulls.errors) { model.load(.pullRequests, force: true) }
+        } else if model.pullsOnlyMine, model.viewer == nil, let problem = model.viewerProblem {
+            ContentUnavailableView("Mine Is Unavailable", systemImage: "person.crop.circle.badge.questionmark",
+                                   description: Text(problem))
         } else {
             ContentUnavailableView("No Open Pull Requests", systemImage: "arrow.triangle.pull",
-                                   description: Text("Nothing open matches."))
+                                   description: Text(model.openPullCount == 0 ? "Nothing is open." : "Nothing matches the current filters."))
         }
     }
 
@@ -141,29 +146,242 @@ struct DevPullsView: View {
     }
 }
 
+/// The bar over the pull request list: the app's filters, Mine, the sort
+/// and grouping menu, and how many show.
+struct DevPullsFilterBar: View {
+    @ObservedObject var model: DevelopmentModel
+    var leading: AnyView?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let leading { leading }
+            DevFilterChip(title: "Mine", count: model.viewer == nil ? nil : model.minePullCount,
+                          tint: .accentColor, isOn: model.pullsOnlyMine) {
+                model.pullsOnlyMine.toggle()
+            }
+            .help("Only pull requests I opened or am asked to review")
+            sortMenu
+            Spacer(minLength: 0)
+            Text("\(model.visiblePulls.count) open")
+                .appFont(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort By", selection: $model.pullsOldestFirst) {
+                Text("Recently Modified").tag(false)
+                Text("Least Recently Modified").tag(true)
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Toggle("Group by Repository", isOn: $model.pullsGroupedByRepo)
+            if model.pullsGroupedByRepo {
+                Divider()
+                Button("Expand All Groups") { model.setAllPullGroups(collapsed: false) }
+                Button("Collapse All Groups") { model.setAllPullGroups(collapsed: true) }
+            }
+        } label: {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
+        }
+        .labelStyle(.iconOnly)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Sorted by \(model.pullsOldestFirst ? "least" : "most") recently modified\(model.pullsGroupedByRepo ? ", grouped by repository" : "")")
+    }
+}
+
+/// A filter toggle in a list's filter bar: a title, an optional count, filled
+/// with its tint while on. Every DevMate list and the apps around it use this
+/// one, so the filters look the same everywhere.
+public struct DevFilterChip: View {
+    let title: String
+    let count: Int?
+    let tint: Color
+    let isOn: Bool
+    let action: () -> Void
+
+    public init(title: String, count: Int? = nil, tint: Color = .accentColor, isOn: Bool, action: @escaping () -> Void) {
+        self.title = title
+        self.count = count
+        self.tint = tint
+        self.isOn = isOn
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title).appFont(.caption, weight: .medium)
+                if let count {
+                    Text("\(count)")
+                        .appFont(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(isOn ? Color.white.opacity(0.8) : Color.secondary)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(isOn ? tint : Color.secondary.opacity(0.12), in: Capsule())
+            .foregroundStyle(isOn ? Color.white : Color.primary)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
+        .accessibilityValue(count.map { "\($0)" } ?? "")
+    }
+}
+
+/// One pull request in the list: its title with Draft and Mine marks, then
+/// its number, repository, author and branch, with checks, review and when
+/// it last changed.
+struct DevPullRow: View {
+    let pull: DevPullRequest
+    let showsRepository: Bool
+    let isMine: Bool
+    let isCheckingOut: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                DevChecksIcon(checks: pull.checks)
+                Text(pull.title).appFont(.body, weight: .medium).lineLimit(2).help(pull.title)
+                Spacer(minLength: 4)
+                if isCheckingOut { ProgressView().controlSize(.small) }
+                Text(DevWeb.relative(pull.updatedAt))
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            HStack(spacing: 4) {
+                Text("#\(pull.number)").monospacedDigit()
+                if showsRepository {
+                    Text("·")
+                    Text(pull.repo).lineLimit(1)
+                }
+                if let author = pull.author {
+                    Text("·")
+                    Text(author).lineLimit(1)
+                }
+                if let branch = pull.headBranch {
+                    Text("·")
+                    Text(branch).appFont(.caption, design: .monospaced).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 4)
+                if pull.isDraft { DevPullTag(text: "Draft", color: .secondary) }
+                if isMine { DevPullTag(text: "Mine", color: .accentColor) }
+                if pull.review != .none { DevPullTag(text: pull.review.shortTitle, color: pull.review.color) }
+            }
+            .appFont(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A small coloured word in a row, such as Draft or Mine.
+struct DevPullTag: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .appFont(fixed: 10, weight: .medium)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+            .foregroundStyle(color)
+            .fixedSize()
+    }
+}
+
+/// The commands for one pull request, shared by the list's context menu and
+/// the viewer's More menu.
+struct DevPullMenuItems: View {
+    @ObservedObject var model: DevelopmentModel
+    let pull: DevPullRequest
+
+    var body: some View {
+        Button("Open in Browser") { DevWeb.open(pull.url) }
+        Button("Check Out in Lane") { model.checkOutInLane(pull) }
+            .disabled(model.isCheckingOut(pull))
+        Divider()
+        Button("Copy Link") { DevWeb.copy(pull.url) }
+        Button("Copy Title and Link") { DevWeb.copy("\(pull.title)\n\(pull.url)") }
+        Button("Copy Number (#\(pull.number))") { DevWeb.copy("\(pull.number)") }
+        Button("Copy Branch Name") { DevWeb.copy(pull.headBranch ?? "") }
+            .disabled(pull.headBranch == nil)
+    }
+}
+
+extension DevReviewState {
+    /// The word a row's tag shows.
+    var shortTitle: String {
+        switch self {
+        case .approved: "Approved"
+        case .changesRequested: "Changes"
+        case .required: "Review"
+        case .none: ""
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .approved: .green
+        case .changesRequested: DiffColors.removedText
+        case .required: .orange
+        case .none: .secondary
+        }
+    }
+}
+
+/// The checks' overall state as one symbol, for a row.
+struct DevChecksIcon: View {
+    let checks: DevChecks
+
+    var body: some View {
+        Image(systemName: DevChecksLabel.symbol(checks.overall))
+            .foregroundStyle(DevChecksLabel.color(checks.overall))
+            .appFont(.caption)
+            .help("\(checks.passed) passed, \(checks.failed) failed, \(checks.pending) pending, \(checks.skipped) skipped")
+            .accessibilityLabel("Checks: \(DevChecksLabel.text(checks))")
+    }
+}
+
 struct DevChecksLabel: View {
     let checks: DevChecks
 
     var body: some View {
         Label {
-            Text(text).appFont(.body)
+            Text(Self.text(checks)).appFont(.body)
         } icon: {
-            Image(systemName: symbol).foregroundStyle(color)
+            Image(systemName: Self.symbol(checks.overall)).foregroundStyle(Self.color(checks.overall))
         }
         .help("\(checks.passed) passed, \(checks.failed) failed, \(checks.pending) pending, \(checks.skipped) skipped")
     }
 
-    private var text: String {
+    static func text(_ checks: DevChecks) -> String {
         switch checks.overall {
-        case .none: return "None"
+        case .none: return "No checks"
         case .passing: return "\(checks.passed) passed"
         case .failing: return "\(checks.failed) failed"
         case .pending: return "\(checks.pending) pending"
         }
     }
 
-    private var symbol: String {
-        switch checks.overall {
+    static func symbol(_ overall: DevChecks.Overall) -> String {
+        switch overall {
         case .none: return "minus.circle"
         case .passing: return "checkmark.circle.fill"
         case .failing: return "xmark.circle.fill"
@@ -171,11 +389,11 @@ struct DevChecksLabel: View {
         }
     }
 
-    private var color: Color {
-        switch checks.overall {
+    static func color(_ overall: DevChecks.Overall) -> Color {
+        switch overall {
         case .none: return .secondary
         case .passing: return .green
-        case .failing: return .red
+        case .failing: return DiffColors.removedText
         case .pending: return .orange
         }
     }
@@ -185,359 +403,26 @@ struct DevReviewLabel: View {
     let state: DevReviewState
 
     var body: some View {
-        Text(state.rawValue).appFont(.body).foregroundStyle(color)
-    }
-
-    private var color: Color {
-        switch state {
-        case .approved: return .green
-        case .changesRequested: return .red
-        case .required: return .orange
-        case .none: return .secondary
-        }
+        Text(state.rawValue).appFont(.body).foregroundStyle(state.color)
     }
 }
 
-// MARK: - Viewer
-
-/// One pull request: its description, commits, files and conversation, with
-/// the day-to-day actions. Every action that changes it asks first or takes
-/// its text in a sheet.
-struct DevPullDetailView: View {
-    enum Pane: String, CaseIterable { case overview = "Overview", commits = "Commits", files = "Files", comments = "Comments" }
-
-    private enum Pending: Identifiable {
-        case approve, ready, draft, close, merge(DevMergeMethod)
-
-        var id: String {
-            switch self {
-            case .approve: "approve"
-            case .ready: "ready"
-            case .draft: "draft"
-            case .close: "close"
-            case .merge(let method): "merge-\(method.rawValue)"
-            }
-        }
-
-        var title: String {
-            switch self {
-            case .approve: "Approve"
-            case .ready: "Mark Ready"
-            case .draft: "Convert to Draft"
-            case .close: "Close"
-            case .merge(let method): method == .merge ? "Merge" : "\(method.rawValue) and Merge"
-            }
+public extension RepoProviderKind {
+    /// The host's name in a filter chip.
+    var chipTitle: String {
+        switch self {
+        case .github: "GitHub"
+        case .azureDevOps: "DevOps"
+        case .local: "Local"
         }
     }
 
-    private enum Composer: String, Identifiable {
-        case comment = "Comment", requestChanges = "Request Changes"
-        var id: String { rawValue }
-    }
-
-    @ObservedObject var model: DevelopmentModel
-    let pull: DevPullRequest
-
-    @AppStorage("devmate.development.pullPane") private var paneName = Pane.overview.rawValue
-    @AppStorage("devmate.development.mergeMethod") private var mergeName = DevMergeMethod.squash.rawValue
-    @State private var detail: DevPullDetail?
-    @State private var problem: String?
-    @State private var pending: Pending?
-    @State private var composer: Composer?
-    @State private var isRunning = false
-
-    private var pane: Binding<Pane> {
-        Binding(get: { Pane(rawValue: paneName) ?? .overview }, set: { paneName = $0.rawValue })
-    }
-
-    private var mergeMethod: DevMergeMethod { DevMergeMethod(rawValue: mergeName) ?? .squash }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            Divider()
-            actions
-            Divider()
-            Picker("View", selection: pane) {
-                ForEach(Pane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(8)
-            Divider()
-            content
+    /// The host's colour in a filter chip, the same in every app.
+    var chipTint: Color {
+        switch self {
+        case .github: Color(red: 0.45, green: 0.36, blue: 0.78)
+        case .azureDevOps: Color(red: 0.0, green: 0.47, blue: 0.83)
+        case .local: .secondary
         }
-        .task { await reload() }
-        .confirmationDialog(pending.map { "\($0.title) #\(pull.number)?" } ?? "", isPresented: pendingPresented,
-                            titleVisibility: .visible, presenting: pending) { item in
-            Button(item.title, role: isDestructive(item) ? .destructive : nil) { confirm(item) }
-            Button("Cancel", role: .cancel) { pending = nil }
-        } message: { item in
-            Text(message(for: item))
-        }
-        .sheet(item: $composer) { kind in
-            DevPullComposer(title: kind.rawValue, requiresText: true) { text in
-                if kind == .comment {
-                    await run(.comment(text))
-                } else if let detail {
-                    await run(.requestChanges(text, headSHA: detail.headSHA, baseRef: detail.baseRef))
-                }
-            }
-        }
-    }
-
-    private var pendingPresented: Binding<Bool> {
-        Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(pull.title).appFont(.title3, weight: .semibold).lineLimit(2).textSelection(.enabled)
-            Text("\(pull.repo) #\(pull.number) · \(pull.author ?? "unknown") · \(pull.headBranch ?? "?") → \(detail?.baseRef ?? pull.baseBranch ?? "?")")
-                .appFont(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(detail.map { "Head \($0.headSHA.prefix(8)), compared with \($0.baseRef) at \($0.baseSHA.prefix(8))" } ?? "")
-            HStack(spacing: 12) {
-                DevChecksLabel(checks: pull.checks)
-                DevReviewLabel(state: pull.review)
-                if pull.isDraft { Text("Draft").appFont(.caption, weight: .medium) }
-            }
-        }
-        .padding(12)
-    }
-
-    private var actions: some View {
-        HStack(spacing: 6) {
-            Button("Approve") { pending = .approve }
-                .disabled(detail == nil)
-                .help("Approve exactly the commit shown here")
-            Button("Request Changes…") { composer = .requestChanges }
-                .disabled(detail == nil)
-            Button("Comment…") { composer = .comment }
-            Button(pull.isDraft ? "Mark Ready" : "Convert to Draft") { pending = pull.isDraft ? .ready : .draft }
-            Spacer(minLength: 4)
-            if isRunning { ProgressView().controlSize(.small) }
-            Button("Check Out in Lane") { model.checkOutInLane(pull) }
-                .disabled(model.isCheckingOut(pull))
-                .help("Open this exact commit in a plain shell lane. No agent starts.")
-            Menu("Merge") {
-                ForEach(DevMergeMethod.allCases, id: \.self) { method in
-                    Button(method.rawValue + "…") {
-                        mergeName = method.rawValue
-                        pending = .merge(method)
-                    }
-                }
-            } primaryAction: {
-                pending = .merge(mergeMethod)
-            }
-            .fixedSize()
-            .disabled(pull.isDraft || detail == nil)
-            .help(detail == nil ? "Waiting to read the pull request" : "Merge exactly the commit shown here")
-            Button("Close…") { pending = .close }
-        }
-        .controlSize(.small)
-        .disabled(isRunning)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if let detail {
-            switch pane.wrappedValue {
-            case .overview:
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        DevMarkdown(content: detail.body, provider: model.provider)
-                        model.slots.pullDetail(pull)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                }
-            case .commits: commitsList(detail)
-            case .files: filesPane(detail)
-            case .comments: commentsList(detail)
-            }
-        } else if let problem {
-            ContentUnavailableView {
-                Label("Could Not Read It", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(problem)
-            } actions: {
-                Button("Try Again") { Task { await reload() } }
-            }
-            .frame(maxHeight: .infinity)
-        } else {
-            ProgressView("Reading the pull request…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func commitsList(_ detail: DevPullDetail) -> some View {
-        List(detail.commits) { commit in
-            VStack(alignment: .leading, spacing: 2) {
-                Text(commit.subject).appFont(.body).lineLimit(2)
-                Text("\(commit.shortSHA) · \(commit.author ?? "unknown") · \(DevWeb.relative(commit.date))")
-                    .appFont(.caption).foregroundStyle(.secondary)
-            }
-            .contextMenu {
-                Button("Open in Browser") { DevWeb.open(commit.url) }
-                Button("Copy SHA") { DevWeb.copy(commit.sha) }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func filesPane(_ detail: DevPullDetail) -> some View {
-        VStack(spacing: 0) {
-            if detail.truncated {
-                Label("This diff is too large to show in full. Open it in the browser for the rest.",
-                      systemImage: "exclamationmark.triangle")
-                    .appFont(.caption)
-                    .foregroundStyle(.orange)
-                    .padding(6)
-                Divider()
-            }
-            if detail.withheldFiles > 0 {
-                Label("\(detail.withheldFiles) \(detail.withheldFiles == 1 ? "file" : "files") withheld by this app.",
-                      systemImage: "eye.slash")
-                    .appFont(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(6)
-                Divider()
-            }
-            if detail.diffIsWithheld {
-                ContentUnavailableView("Diff Withheld", systemImage: "eye.slash",
-                                       description: Text("This app withholds some paths and could not read every file name in this diff, so none of it is shown."))
-                    .frame(maxHeight: .infinity)
-            } else {
-                GitDiffView(text: detail.diff, mode: .commit)
-            }
-        }
-    }
-
-    private func commentsList(_ detail: DevPullDetail) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if detail.comments.isEmpty {
-                    Text("No comments yet.").appFont(.body).foregroundStyle(.secondary)
-                }
-                ForEach(detail.comments) { comment in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(comment.author).appFont(.callout, weight: .semibold)
-                            Text(DevWeb.relative(comment.date)).appFont(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            if let url = comment.url {
-                                Button("Open") { DevWeb.open(url) }.buttonStyle(.borderless).appFont(.caption)
-                            }
-                        }
-                        DevMarkdown(content: comment.body, provider: model.provider, emptyText: "No text.")
-                    }
-                    .padding(10)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-        }
-    }
-
-    private func isDestructive(_ item: Pending) -> Bool {
-        switch item {
-        case .close, .merge: return true
-        default: return false
-        }
-    }
-
-    private func message(for item: Pending) -> String {
-        switch item {
-        case .approve:
-            let head = detail.map { String($0.headSHA.prefix(8)) } ?? "the commit shown"
-            let base = detail?.baseRef ?? pull.baseBranch ?? "its base"
-            return "Your approval is recorded for \(head) into \(base). If either has changed since, it is not sent."
-        case .ready: return "Reviewers are notified that it is ready."
-        case .draft: return "It goes back to draft and cannot be merged until it is ready."
-        case .close: return "It closes without merging. It can be reopened."
-        case .merge:
-            let head = detail.map { String($0.headSHA.prefix(8)) } ?? "the commit shown"
-            return "\(pull.headBranch ?? "This branch") merges into \(detail?.baseRef ?? pull.baseBranch ?? "its base") at \(head). If the branch has moved or the base branch was changed since, the merge is refused. Branch protection and required checks still apply."
-        }
-    }
-
-    private func confirm(_ item: Pending) {
-        pending = nil
-        Task {
-            switch item {
-            case .approve:
-                guard let detail else { return }
-                await run(.approve(headSHA: detail.headSHA, baseRef: detail.baseRef))
-            case .ready: await run(.markReady)
-            case .draft: await run(.convertToDraft)
-            case .close: await run(.close)
-            case .merge(let method):
-                guard let detail else { return }
-                await run(.merge(method, headSHA: detail.headSHA, baseRef: detail.baseRef))
-            }
-        }
-    }
-
-    private func run(_ action: DevPullAction) async {
-        isRunning = true
-        defer { isRunning = false }
-        do {
-            try await model.perform(action, on: pull)
-            await reload()
-        } catch {
-            model.actionError = "#\(pull.number): \(error.localizedDescription)"
-        }
-    }
-
-    private func reload() async {
-        do {
-            detail = try await model.detail(of: pull)
-            problem = nil
-        } catch {
-            detail = nil
-            problem = error.localizedDescription
-        }
-    }
-}
-
-private struct DevPullComposer: View {
-    let title: String
-    let requiresText: Bool
-    let send: (String) async -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var isSending = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).appFont(.headline)
-            TextEditor(text: $text)
-                .font(.body)
-                .frame(minHeight: 140)
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.secondary.opacity(0.35)))
-            HStack {
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Spacer()
-                if isSending { ProgressView().controlSize(.small) }
-                Button("Send") {
-                    Task {
-                        isSending = true
-                        await send(text)
-                        isSending = false
-                        dismiss()
-                    }
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .buttonStyle(.borderedProminent)
-                .disabled(isSending || (requiresText && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-            }
-        }
-        .padding(20)
-        .frame(width: 480)
     }
 }

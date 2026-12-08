@@ -69,6 +69,11 @@ public struct GitHubCLI: Sendable {
         return row
     }
 
+    /// The login `gh` is signed in as.
+    public func viewerLogin() throws -> String {
+        try run(["api", "user", "--jq", ".login"], timeout: Self.itemTimeout).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// One commit by hash; `gh` takes a short one.
     public func commit(repo: String, sha: String) throws -> GitHubCommit {
         let row = try decode(RESTCommit.self, ["api", "repos/\(slug(repo))/commits/\(sha)"], timeout: Self.itemTimeout)
@@ -102,7 +107,7 @@ public struct GitHubCLI: Sendable {
         try run(["run", "cancel", "\(runID)", "-R", slug(repo)])
     }
 
-    static let pullFields = "number,title,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,url,createdAt,updatedAt,labels"
+    static let pullFields = "number,title,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,url,createdAt,updatedAt,labels,reviewRequests,latestReviews"
 
     public func pullRequests(repo: String) throws -> [GitHubPullRequest] {
         var rows = try decode([GitHubPullRequest].self, ["pr", "list", "-R", slug(repo), "--state", "open",

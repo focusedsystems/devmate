@@ -127,12 +127,24 @@ public struct DevPullRequest: Codable, Hashable, Identifiable, Sendable {
     public var review: DevReviewState
     public var updatedAt: Date?
     public var url: String
+    /// Who is asked to review it or has, by the same kind of name as
+    /// `author`. Nil when the host did not say.
+    public var reviewers: [String]?
 
     public var id: String { "\(repoID)#\(number)" }
 
+    /// Whether `viewer` opened it or is one of its reviewers. Names are
+    /// compared without case, since hosts are inconsistent about it.
+    public func involves(_ viewer: DevViewer?) -> Bool {
+        guard let viewer, !viewer.names.isEmpty else { return false }
+        let people = ([author] + (reviewers ?? []).map(Optional.some)).compactMap { $0?.lowercased() }
+        return people.contains { viewer.names.contains($0) }
+    }
+
     public init(repoID: String, repo: String, number: Int, title: String, author: String?, headBranch: String?,
                 baseBranch: String?, isDraft: Bool, checks: DevChecks, review: DevReviewState, updatedAt: Date?,
-                url: String) {
+                url: String, reviewers: [String]? = nil) {
+        self.reviewers = reviewers
         self.repoID = repoID
         self.repo = repo
         self.number = number
@@ -154,8 +166,12 @@ public struct DevPullComment: Hashable, Identifiable, Sendable {
     public var body: String
     public var date: Date?
     public var url: String?
+    /// The host's own note (a push, vote or status change), not something a
+    /// person wrote. See `PullActivity`.
+    public var isSystem: Bool
 
-    public init(id: String, author: String, body: String, date: Date?, url: String?) {
+    public init(id: String, author: String, body: String, date: Date?, url: String?, isSystem: Bool = false) {
+        self.isSystem = isSystem
         self.id = id
         self.author = author
         self.body = body
@@ -197,6 +213,16 @@ public struct DevPullDetail: Hashable, Sendable {
         self.comments = comments
         self.diff = diff
         self.truncated = truncated
+    }
+}
+
+/// The person signed in to a host, by every name its lists may use for
+/// them, lowercased.
+public struct DevViewer: Hashable, Sendable {
+    public var names: Set<String>
+
+    public init(names: [String?]) {
+        self.names = Set(names.compactMap { $0?.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty })
     }
 }
 
@@ -253,6 +279,8 @@ public protocol DevelopmentProvider: Sendable {
     /// Reads the one item a link names, without listing the repository. The
     /// default throws `SingleItemUnsupported`.
     func item(at address: DevItemAddress, in repo: DevRepo) throws -> DevLinkedItem
+    /// Who is signed in, for the Mine filter. Nil when the host cannot say.
+    func viewer() throws -> DevViewer?
 }
 
 /// What a provider without merged pull request lookup throws. An empty set
@@ -265,4 +293,5 @@ public struct MergedHeadsUnsupported: LocalizedError, Sendable {
 public extension DevelopmentProvider {
     func mergedHeads(in repo: DevRepo, base: String) throws -> Set<String> { throw MergedHeadsUnsupported() }
     func runDetail(for run: DevPipelineRun, in repo: DevRepo) -> (any RunDetailProvider)? { nil }
+    func viewer() throws -> DevViewer? { nil }
 }

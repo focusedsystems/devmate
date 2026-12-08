@@ -14,7 +14,11 @@ struct AzCommit: Decodable {
 
 struct AzPull: Decodable {
     struct Commit: Decodable { var commitId: String }
-    struct Reviewer: Decodable { var vote: Int? }
+    struct Reviewer: Decodable {
+        var vote: Int?
+        var displayName: String?
+        var uniqueName: String?
+    }
     struct Repository: Decodable { var id: String?; var name: String? }
 
     var pullRequestId: Int
@@ -50,6 +54,31 @@ struct AzThread: Decodable {
     var id: Int
     var comments: [AzComment]?
     var isDeleted: Bool?
+    var properties: [String: AzProperty]?
+
+    /// The system thread's kind, such as RefUpdate or VoteUpdate.
+    var threadType: String? { properties?["CodeReviewThreadType"]?.value }
+}
+
+/// One of a thread's properties: `{"$type": …, "$value": …}`. Only text and
+/// number values are kept.
+struct AzProperty: Decodable {
+    var value: String?
+
+    init(value: String?) { self.value = value }
+
+    private enum Keys: String, CodingKey { case value = "$value" }
+
+    init(from decoder: Decoder) throws {
+        let container = try? decoder.container(keyedBy: Keys.self)
+        if let text = try? container?.decodeIfPresent(String.self, forKey: .value) {
+            value = text
+        } else if let number = try? container?.decodeIfPresent(Int.self, forKey: .value) {
+            value = String(number)
+        } else {
+            value = nil
+        }
+    }
 }
 
 struct AzBuild: Decodable {
@@ -121,6 +150,7 @@ struct AzConnection: Decodable {
         }
 
         var id: String?
+        var providerDisplayName: String?
         var properties: Properties?
     }
 
@@ -173,7 +203,8 @@ enum AzureMapping {
                        headBranch: AzureJSON.branch(pull.sourceRefName), baseBranch: AzureJSON.branch(pull.targetRefName),
                        isDraft: pull.isDraft == true, checks: DevChecks(), review: review(pull.reviewers),
                        updatedAt: pull.creationDate,
-                       url: cli.webURL(project: project, repo: name, suffix: "pullrequest/\(pull.pullRequestId)"))
+                       url: cli.webURL(project: project, repo: name, suffix: "pullrequest/\(pull.pullRequestId)"),
+                       reviewers: (pull.reviewers ?? []).compactMap { $0.displayName ?? $0.uniqueName })
     }
 
     /// Azure DevOps' vote values.
