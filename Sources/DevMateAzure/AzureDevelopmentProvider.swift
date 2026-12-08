@@ -213,14 +213,17 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
 
     /// Comments people wrote, and the system's notes about votes, reviewers
     /// and status marked `isSystem`. Push notes ("The reference
-    /// refs/heads/… was updated.") are dropped: by the thread's
-    /// CodeReviewThreadType when it has one, by their text otherwise.
+    /// refs/heads/… was updated.") are dropped one comment at a time, and
+    /// only system comments: a person's comment stays whatever its thread's
+    /// client-settable type says.
     static func comments(_ threads: [AzThread]) -> [DevPullComment] {
-        threads.filter { $0.isDeleted != true && !PullActivity.isHiddenThreadType($0.threadType) }.flatMap { thread in
+        threads.filter { $0.isDeleted != true }.flatMap { thread in
             (thread.comments ?? []).filter { $0.isDeleted != true }.compactMap { comment -> DevPullComment? in
                 let isSystem = comment.commentType?.lowercased() == "system"
                 let body = comment.content ?? ""
-                if isSystem && PullActivity.isRefUpdateText(body) { return nil }
+                if PullActivity.isPushNote(commentType: comment.commentType, text: body, threadType: thread.threadType) {
+                    return nil
+                }
                 return DevPullComment(id: "\(thread.id)-\(comment.id)",
                                       author: comment.author?.displayName ?? (isSystem ? "Azure DevOps" : "Unknown"),
                                       body: body, date: comment.publishedDate, url: nil, isSystem: isSystem)

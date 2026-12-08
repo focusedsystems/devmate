@@ -16,6 +16,14 @@ struct PullActivityTests {
         #expect(!PullActivity.isRefUpdateText("See: The reference refs/heads/x was updated. Then more."))
     }
 
+    @Test func onlySystemCommentsAreEverPushNotes() {
+        #expect(PullActivity.isPushNote(commentType: "system", text: "updated the source branch", threadType: "RefUpdate"))
+        #expect(PullActivity.isPushNote(commentType: "System", text: "The reference refs/heads/x was updated.", threadType: nil))
+        #expect(!PullActivity.isPushNote(commentType: "text", text: "Please rename this.", threadType: "RefUpdate"))
+        #expect(!PullActivity.isPushNote(commentType: "text", text: "The reference refs/heads/x was updated.", threadType: nil))
+        #expect(!PullActivity.isPushNote(commentType: nil, text: "hi", threadType: "RefUpdate"))
+    }
+
     @Test func hiddenThreadTypesIgnoreCase() {
         #expect(PullActivity.isHiddenThreadType("RefUpdate"))
         #expect(PullActivity.isHiddenThreadType("refupdate"))

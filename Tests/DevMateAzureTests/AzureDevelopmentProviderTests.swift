@@ -134,7 +134,8 @@ import Testing
         let json = #"""
         {"value": [
           {"id": 1, "properties": {"CodeReviewThreadType": {"$type": "System.String", "$value": "RefUpdate"}},
-           "comments": [{"id": 1, "content": "Example User updated the source branch", "commentType": "system"}]},
+           "comments": [{"id": 1, "content": "Example User updated the source branch", "commentType": "system"},
+                        {"id": 2, "content": "A person replied in a RefUpdate thread.", "commentType": "text"}]},
           {"id": 2, "comments": [{"id": 1, "content": "The reference refs/heads/feature/example was updated.", "commentType": "system"}]},
           {"id": 3, "properties": {"CodeReviewThreadType": {"$type": "System.String", "$value": "VoteUpdate"}},
            "comments": [{"id": 1, "content": "Example User voted 10", "commentType": "system"}]},
@@ -144,8 +145,8 @@ import Testing
         let threads = try JSONDecoder().decode(AzList<AzThread>.self, from: Data(json.utf8)).value
         #expect(threads[0].threadType == "RefUpdate")
         let comments = AzureDevelopmentProvider.comments(threads)
-        #expect(comments.map(\.body) == ["Example User voted 10", "Please rename this."])
-        #expect(comments.map(\.isSystem) == [true, false])
+        #expect(comments.map(\.body) == ["A person replied in a RefUpdate thread.", "Example User voted 10", "Please rename this."])
+        #expect(comments.map(\.isSystem) == [false, true, false])
     }
 
     @Test func actionsMapToVotesAndStatuses() throws {

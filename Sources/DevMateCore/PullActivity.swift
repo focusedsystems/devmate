@@ -32,6 +32,14 @@ public enum PullActivity {
         return hiddenThreadTypes.contains(threadType.lowercased())
     }
 
+    /// Whether one comment is a push note to hide. Only a system comment can
+    /// be: one in a RefUpdate thread, or one whose text is the push sentence.
+    /// A person's comment is never hidden, whatever its thread claims to be.
+    public static func isPushNote(commentType: String?, text: String, threadType: String?) -> Bool {
+        guard commentType?.lowercased() == "system" else { return false }
+        return isHiddenThreadType(threadType) || isRefUpdateText(text)
+    }
+
     /// Whether a system note's text is a push note: "The reference
     /// refs/heads/<branch> was updated." Used when the thread does not say
     /// its kind.
