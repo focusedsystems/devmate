@@ -125,8 +125,27 @@ import Testing
                      isDeleted: nil),
         ]
         let comments = AzureDevelopmentProvider.comments(threads)
-        #expect(comments.map(\.body) == ["Looks good"])
+        #expect(PullActivity.conversation(comments).map(\.body) == ["Looks good"])
         #expect(comments[0].author == "Example User")
+        #expect(comments.filter(\.isSystem).map(\.body) == ["voted"])
+    }
+
+    @Test func pushNotesAreDroppedByThreadTypeAndByText() throws {
+        let json = #"""
+        {"value": [
+          {"id": 1, "properties": {"CodeReviewThreadType": {"$type": "System.String", "$value": "RefUpdate"}},
+           "comments": [{"id": 1, "content": "Example User updated the source branch", "commentType": "system"}]},
+          {"id": 2, "comments": [{"id": 1, "content": "The reference refs/heads/feature/example was updated.", "commentType": "system"}]},
+          {"id": 3, "properties": {"CodeReviewThreadType": {"$type": "System.String", "$value": "VoteUpdate"}},
+           "comments": [{"id": 1, "content": "Example User voted 10", "commentType": "system"}]},
+          {"id": 4, "comments": [{"id": 1, "content": "Please rename this.", "commentType": "text"}]}
+        ]}
+        """#
+        let threads = try JSONDecoder().decode(AzList<AzThread>.self, from: Data(json.utf8)).value
+        #expect(threads[0].threadType == "RefUpdate")
+        let comments = AzureDevelopmentProvider.comments(threads)
+        #expect(comments.map(\.body) == ["Example User voted 10", "Please rename this."])
+        #expect(comments.map(\.isSystem) == [true, false])
     }
 
     @Test func actionsMapToVotesAndStatuses() throws {

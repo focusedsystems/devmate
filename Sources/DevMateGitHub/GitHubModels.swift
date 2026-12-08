@@ -299,6 +299,30 @@ public struct GitHubPullRequest: Codable, Hashable, Sendable, Identifiable {
     public var createdAt: Date?
     public var updatedAt: Date?
     public var labels: [GitHubLabel]?
+    /// People and teams asked to review it.
+    public var reviewRequests: [ReviewRequest]?
+    /// The latest review from each person who reviewed it.
+    public var latestReviews: [Review]?
+
+    public struct ReviewRequest: Codable, Hashable, Sendable {
+        /// A person's login; nil for a team.
+        public var login: String?
+        /// A team's name.
+        public var name: String?
+        public init(login: String? = nil, name: String? = nil) { self.login = login; self.name = name }
+    }
+
+    public struct Review: Codable, Hashable, Sendable {
+        public var author: GitHubUser?
+        public init(author: GitHubUser?) { self.author = author }
+    }
+
+    /// Everyone asked to review it or who has, by login, each once.
+    public var reviewerLogins: [String] {
+        var seen: Set<String> = []
+        let all = (reviewRequests ?? []).compactMap(\.login) + (latestReviews ?? []).compactMap { $0.author?.login }
+        return all.filter { seen.insert($0.lowercased()).inserted }
+    }
 
     public var id: String { "\(repo)#\(number)" }
 
@@ -323,7 +347,7 @@ public struct GitHubPullRequest: Codable, Hashable, Sendable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case repo, number, title, author, headRefName, baseRefName, isDraft, reviewDecision
-        case statusCheckRollup, url, createdAt, updatedAt, labels
+        case statusCheckRollup, url, createdAt, updatedAt, labels, reviewRequests, latestReviews
     }
 
     public init(from decoder: Decoder) throws {
@@ -341,6 +365,8 @@ public struct GitHubPullRequest: Codable, Hashable, Sendable, Identifiable {
         createdAt = try? c.decodeIfPresent(Date.self, forKey: .createdAt)
         updatedAt = try? c.decodeIfPresent(Date.self, forKey: .updatedAt)
         labels = try? c.decodeIfPresent([GitHubLabel].self, forKey: .labels)
+        reviewRequests = try? c.decodeIfPresent([ReviewRequest].self, forKey: .reviewRequests)
+        latestReviews = try? c.decodeIfPresent([Review].self, forKey: .latestReviews)
     }
 
     public var checks: CheckSummary { .from(rollup: statusCheckRollup ?? []) }

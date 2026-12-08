@@ -211,14 +211,27 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         throw AzureCLIError("#\(pull.number) kept changing while it was being read. Try again.")
     }
 
-    /// Comments people wrote, not the system's notes about votes and pushes.
+    /// Comments people wrote, and the system's notes about votes, reviewers
+    /// and status marked `isSystem`. Push notes ("The reference
+    /// refs/heads/… was updated.") are dropped: by the thread's
+    /// CodeReviewThreadType when it has one, by their text otherwise.
     static func comments(_ threads: [AzThread]) -> [DevPullComment] {
-        threads.filter { $0.isDeleted != true }.flatMap { thread in
-            (thread.comments ?? []).filter { $0.isDeleted != true && $0.commentType?.lowercased() != "system" }.map {
-                DevPullComment(id: "\(thread.id)-\($0.id)", author: $0.author?.displayName ?? "Unknown",
-                               body: $0.content ?? "", date: $0.publishedDate, url: nil)
+        threads.filter { $0.isDeleted != true && !PullActivity.isHiddenThreadType($0.threadType) }.flatMap { thread in
+            (thread.comments ?? []).filter { $0.isDeleted != true }.compactMap { comment -> DevPullComment? in
+                let isSystem = comment.commentType?.lowercased() == "system"
+                let body = comment.content ?? ""
+                if isSystem && PullActivity.isRefUpdateText(body) { return nil }
+                return DevPullComment(id: "\(thread.id)-\(comment.id)",
+                                      author: comment.author?.displayName ?? (isSystem ? "Azure DevOps" : "Unknown"),
+                                      body: body, date: comment.publishedDate, url: nil, isSystem: isSystem)
             }
         }
+    }
+
+    public func viewer() throws -> DevViewer? {
+        let connection = try cli.decode(AzConnection.self, project: nil, path: "connectionData", apiVersion: "7.1-preview.1")
+        guard let user = connection.authenticatedUser else { return nil }
+        return DevViewer(names: [user.providerDisplayName, user.properties?.Account?.value])
     }
 
     // MARK: Local Git

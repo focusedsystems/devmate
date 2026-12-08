@@ -114,6 +114,11 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         return String(text.suffix(Self.textLimit))
     }
 
+    public func viewer() throws -> DevViewer? {
+        let login = try GitHubCLI(owner: defaultOwner, executable: executable).viewerLogin()
+        return login.isEmpty ? nil : DevViewer(names: [login])
+    }
+
     public func pullRequests(in repo: DevRepo) throws -> [DevPullRequest] {
         let (gh, name) = client(repo)
         return try gh.pullRequests(repo: name).map { Self.pull($0, repo: repo) }
@@ -132,7 +137,8 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
                               isDraft: pull.isDraft == true,
                               checks: DevChecks(passed: checks.passed, failed: checks.failed, pending: checks.pending,
                                                 skipped: checks.skipped),
-                              review: review, updatedAt: pull.updatedAt, url: pull.url)
+                              review: review, updatedAt: pull.updatedAt, url: pull.url,
+                              reviewers: pull.reviewerLogins)
     }
 
     struct PullView: Decodable {

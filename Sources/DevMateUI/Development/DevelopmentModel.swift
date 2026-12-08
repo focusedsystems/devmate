@@ -214,8 +214,34 @@ public final class DevelopmentModel: ObservableObject {
     @Published private(set) var busyRuns: Set<DevPipelineRun.ID> = []
     @Published private(set) var checkingOut: Set<DevPullRequest.ID> = []
 
+    /// Pulls shows only pull requests the signed-in person opened or reviews.
+    @Published public var pullsOnlyMine: Bool {
+        didSet { defaults.set(pullsOnlyMine, forKey: Self.mineKey) }
+    }
+    /// Pulls lists the least recently changed first.
+    @Published public var pullsOldestFirst: Bool {
+        didSet { defaults.set(pullsOldestFirst, forKey: Self.oldestKey) }
+    }
+    /// Pulls groups its rows under their repository.
+    @Published public var pullsGroupedByRepo: Bool {
+        didSet { defaults.set(pullsGroupedByRepo, forKey: Self.groupedKey) }
+    }
+    /// Repository groups the person collapsed, by repository name.
+    @Published public var collapsedPullGroups: Set<String> {
+        didSet { defaults.set(collapsedPullGroups.sorted(), forKey: Self.collapsedKey) }
+    }
+    /// Who is signed in to the host, once read. Nil until then, or when the
+    /// host cannot say; Mine then shows nothing and says why.
+    @Published public private(set) var viewer: DevViewer?
+    @Published private(set) var viewerProblem: String?
+    private var isReadingViewer = false
+
     private static let segmentKey = "devmate.development.segment"
     private static let filterKey = "devmate.development.repoFilter"
+    private static let mineKey = "devmate.development.pullsOnlyMine"
+    private static let oldestKey = "devmate.development.pullsOldestFirst"
+    private static let groupedKey = "devmate.development.pullsGroupedByRepo"
+    private static let collapsedKey = "devmate.development.pullsCollapsedGroups"
 
     public init(provider: any DevelopmentProvider, source: RegistryRepoSource,
                 protectedBranches: Set<String> = ["main", "master"], cache: DiskCache? = nil,
@@ -248,6 +274,10 @@ public final class DevelopmentModel: ObservableObject {
         }
         segment = Segment(rawValue: defaults.string(forKey: Self.segmentKey) ?? "") ?? .repos
         repoFilter = defaults.string(forKey: Self.filterKey)
+        pullsOnlyMine = defaults.bool(forKey: Self.mineKey)
+        pullsOldestFirst = defaults.bool(forKey: Self.oldestKey)
+        pullsGroupedByRepo = defaults.bool(forKey: Self.groupedKey)
+        collapsedPullGroups = Set(defaults.stringArray(forKey: Self.collapsedKey) ?? [])
         if let cached = cache?.load([DevCommit].self, key: "development.commits") { commits.value = cached.value }
         if let cached = cache?.load([DevPipelineRun].self, key: "development.runs") { runs.value = cached.value }
         if let cached = cache?.load([DevPullRequest].self, key: "development.pulls") { pulls.value = cached.value }
@@ -393,7 +423,24 @@ public final class DevelopmentModel: ObservableObject {
         }
     }
 
+    /// Reads who is signed in, once, for the Mine filter.
+    func loadViewer() {
+        guard viewer == nil, !isReadingViewer else { return }
+        isReadingViewer = true
+        let provider = self.provider
+        Task {
+            defer { isReadingViewer = false }
+            do {
+                viewer = try await Self.offMainThrowing { try provider.viewer() }
+                viewerProblem = viewer == nil ? "This host does not say who is signed in." : nil
+            } catch {
+                viewerProblem = "Could not read who is signed in: \(error.localizedDescription)"
+            }
+        }
+    }
+
     func loadPulls(force: Bool = false) {
+        loadViewer()
         guard !pulls.isLoading, force || pulls.isStale else { return }
         pulls.isLoading = true
         Task {
@@ -461,8 +508,60 @@ public final class DevelopmentModel: ObservableObject {
                 || (pull.author ?? "").lowercased().contains(needle)
                 || (pull.headBranch ?? "").lowercased().contains(needle))
         }
+        if pullsOnlyMine { rows = rows.filter { $0.involves(viewer) } }
+        rows = Self.sortedPulls(rows, oldestFirst: pullsOldestFirst)
         if showsLinkedItem, let pull = linkedPull, !rows.contains(where: { $0.id == pull.id }) { rows.insert(pull, at: 0) }
         return rows
+    }
+
+    /// Most recently changed first, or least recently with `oldestFirst`.
+    /// Ties keep the host's order by number, newest first.
+    nonisolated static func sortedPulls(_ rows: [DevPullRequest], oldestFirst: Bool) -> [DevPullRequest] {
+        rows.sorted { lhs, rhs in
+            let left = lhs.updatedAt ?? .distantPast
+            let right = rhs.updatedAt ?? .distantPast
+            if left == right { return lhs.number > rhs.number }
+            return oldestFirst ? left < right : left > right
+        }
+    }
+
+    /// Visible pull requests under their repository, the busiest first.
+    var visiblePullGroups: [(repo: String, pulls: [DevPullRequest])] {
+        Self.groupedPulls(visiblePulls)
+    }
+
+    nonisolated static func groupedPulls(_ rows: [DevPullRequest]) -> [(repo: String, pulls: [DevPullRequest])] {
+        var order: [String] = []
+        var groups: [String: [DevPullRequest]] = [:]
+        for pull in rows {
+            if groups[pull.repo] == nil { order.append(pull.repo) }
+            groups[pull.repo, default: []].append(pull)
+        }
+        return order.map { ($0, groups[$0] ?? []) }
+            .sorted { $0.1.count == $1.1.count ? $0.0.localizedStandardCompare($1.0) == .orderedAscending : $0.1.count > $1.1.count }
+    }
+
+    /// Open pull requests read, before any filter. For an app's own host
+    /// switch, so its counts stay put while the person filters.
+    public var openPullCount: Int { pulls.value.count }
+
+    /// How many of the open pull requests the signed-in person is part of.
+    public var minePullCount: Int { pulls.value.filter { $0.involves(viewer) }.count }
+
+    /// Collapses or expands one repository group, or every group with `all`.
+    public func togglePullGroup(_ repo: String, all: Bool) {
+        let collapse = !collapsedPullGroups.contains(repo)
+        if all {
+            setAllPullGroups(collapsed: collapse)
+        } else if collapse {
+            collapsedPullGroups.insert(repo)
+        } else {
+            collapsedPullGroups.remove(repo)
+        }
+    }
+
+    public func setAllPullGroups(collapsed: Bool) {
+        collapsedPullGroups = collapsed ? Set(visiblePulls.map(\.repo)) : []
     }
 
     var visibleSkills: [SkillCatalog.Skill] {
