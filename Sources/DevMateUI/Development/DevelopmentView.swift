@@ -72,6 +72,7 @@ public struct DevelopmentView: View {
     private var pane: some View {
         VStack(spacing: 0) {
             DevelopmentWidgetsStrip(model: model)
+            DevChartFilterBar(model: model)
             content
         }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

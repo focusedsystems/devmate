@@ -512,6 +512,29 @@ struct DirectHitBanner: View {
 
 // MARK: - Table
 
+/// An item's due date, in red once it has passed on an open item.
+struct DueDateCell: View {
+    let item: WorkItem
+
+    var body: some View {
+        if let due = item.dueDate {
+            Text(due.formatted(date: .abbreviated, time: .omitted))
+                .devFont(.body).monospacedDigit()
+                .foregroundStyle(WorkDue.isOverdue(item) ? Color.red : Color.secondary)
+                .help(WorkDue.isOverdue(item) ? "Overdue since \(due.formatted(date: .complete, time: .omitted))"
+                                              : due.formatted(date: .complete, time: .omitted))
+        }
+    }
+}
+
+/// When an item counts as overdue: it is open and its due day has passed.
+enum WorkDue {
+    static func isOverdue(_ item: WorkItem, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        guard item.isOpen, let due = item.dueDate else { return false }
+        return calendar.startOfDay(for: due) < calendar.startOfDay(for: now)
+    }
+}
+
 struct WorkItemTable: View {
     @ObservedObject var model: ProjectsModel
     var emptyTitle: String?
@@ -526,9 +549,39 @@ struct WorkItemTable: View {
 
     var body: some View {
         let rows = model.visible.sorted(using: model.sort.comparator)
-        let words = model.vocabulary
         Table(of: WorkItem.self, selection: $model.selectedItemID, sortOrder: sortBinding,
               columnCustomization: $model.columnCustomization) {
+            // A column builder takes ten columns at most, so they come in two
+            // groups. Right-clicking the header shows or hides any of them.
+            leadingColumns
+            trailingColumns
+        } rows: {
+            ForEach(rows) { item in
+                TableRow(item)
+                    .draggable(WorkCardDrag(boardKey: "table", cardID: item.id, columnKey: nil, title: item.title,
+                                            url: item.url, agentText: model.agentContext(item).text))
+            }
+        }
+        .contextMenu(forSelectionType: WorkItem.ID.self) { ids in
+            if let item = rows.first(where: { ids.contains($0.id) }) {
+                WorkItemMenuItems(model: model, item: item)
+            }
+        } primaryAction: { ids in
+            if let item = rows.first(where: { ids.contains($0.id) }) { model.openLightbox(item.id) }
+        }
+        .onCopyCommand {
+            guard let item = model.selectedItem else { return [] }
+            return [NSItemProvider(object: "\(model.provider.reference(for: item)) \(item.title)\n\(item.url)" as NSString)]
+        }
+        .overlay {
+            if rows.isEmpty { emptyState }
+        }
+    }
+
+    private var words: ProjectsVocabulary { model.vocabulary }
+
+    @TableColumnBuilder<WorkItem, KeyPathComparator<WorkItem>>
+    private var leadingColumns: some TableColumnContent<WorkItem, KeyPathComparator<WorkItem>> {
             TableColumn("ID", value: \.number) { item in
                 Text("\(item.number)").devFont(.body).monospacedDigit().foregroundStyle(.secondary)
             }
@@ -562,6 +615,10 @@ struct WorkItemTable: View {
             }
             .width(min: 60, ideal: 90)
             .customizationID("updated")
+    }
+
+    @TableColumnBuilder<WorkItem, KeyPathComparator<WorkItem>>
+    private var trailingColumns: some TableColumnContent<WorkItem, KeyPathComparator<WorkItem>> {
             TableColumn("Priority", value: \.sortPriority) { item in
                 Text(item.priority.map(String.init) ?? "").devFont(.body).monospacedDigit().foregroundStyle(.secondary)
             }
@@ -587,28 +644,18 @@ struct WorkItemTable: View {
             .width(min: 80, ideal: 120)
             .defaultVisibility(.hidden)
             .customizationID("plan")
-        } rows: {
-            ForEach(rows) { item in
-                TableRow(item)
-                    .draggable(WorkCardDrag(boardKey: "table", cardID: item.id, columnKey: nil, title: item.title,
-                                            url: item.url, agentText: model.agentContext(item).text))
+            TableColumn("Due", value: \.sortDue) { item in
+                DueDateCell(item: item)
             }
-        }
-        .contextMenu(forSelectionType: WorkItem.ID.self) { ids in
-            if let item = rows.first(where: { ids.contains($0.id) }) {
-                WorkItemMenuItems(model: model, item: item)
-            }
-        } primaryAction: { ids in
-            if let item = rows.first(where: { ids.contains($0.id) }) { model.openLightbox(item.id) }
-        }
-        .onCopyCommand {
-            guard let item = model.selectedItem else { return [] }
-            return [NSItemProvider(object: "\(model.provider.reference(for: item)) \(item.title)\n\(item.url)" as NSString)]
-        }
-        .overlay {
-            if rows.isEmpty { emptyState }
-        }
+            .width(min: 70, ideal: 100)
+            .defaultVisibility(model.features.contains(.fields) ? .automatic : .hidden)
+            .customizationID("due")
     }
+
+    /// Every column's customization id, in the table's order. Hidden and
+    /// shown columns are saved under these.
+    static let columnIDs = ["number", "title", "state", "tags", "people", "updated",
+                            "priority", "area", "container", "plan", "due"]
 
     @ViewBuilder
     private var emptyState: some View {

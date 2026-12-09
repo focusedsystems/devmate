@@ -86,8 +86,23 @@ extension WorkItemParts {
                             Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
                                 .devFont(.caption).foregroundStyle(.secondary)
                         }
+                        if model.downloadingAttachments.contains(attachment.id) {
+                            ProgressView().controlSize(.mini).accessibilityLabel("Downloading \(attachment.name)")
+                        } else {
+                            Button {
+                                model.download(attachment)
+                            } label: {
+                                Label("Download", systemImage: "arrow.down.circle")
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .help("Download \(attachment.name) to the Downloads folder")
+                        }
                     }
                     .contextMenu {
+                        Button("Download") { model.download(attachment) }
+                        Button("Save As…") { model.saveAttachmentAs(attachment) }
+                        Divider()
                         Button("Open in Browser") { WorkLinks.open(attachment.url) }
                         Button("Copy Link") { WorkLinks.copy(attachment.url, url: attachment.url) }
                     }

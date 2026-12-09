@@ -24,6 +24,13 @@ final class FakeProvider: ProjectsProvider, @unchecked Sendable {
     var deleted: [String] { lock.withLock { _deleted } }
 
     func assignedItems() async throws -> [WorkItem] { assigned }
+    var attachmentList: [WorkAttachment] = []
+    func attachments(for item: WorkItem) async throws -> [WorkAttachment] { attachmentList }
+    func authorize(_ request: URLRequest) async throws -> URLRequest {
+        var signed = request
+        signed.setValue("Bearer test", forHTTPHeaderField: "Authorization")
+        return signed
+    }
 
     func items(in container: String, options: WorkListOptions) async throws -> WorkListResult {
         lock.withLock { _options.append(options) }

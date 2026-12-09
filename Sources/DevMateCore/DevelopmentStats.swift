@@ -40,10 +40,19 @@ public enum DevelopmentStats {
         var counts = Array(repeating: 0, count: ageBuckets.count)
         for pull in pulls {
             guard let created = pull.createdAt else { continue }
-            let days = now.timeIntervalSince(created) / 86_400
-            counts[days < 1 ? 0 : days <= 7 ? 1 : days <= 30 ? 2 : 3] += 1
+            counts[ageIndex(created: created, now: now)] += 1
         }
         return zip(ageBuckets, counts).map { Count(label: $0, value: $1) }
+    }
+
+    /// The age bucket a pull request opened at `created` falls in.
+    public static func ageBucket(created: Date, now: Date = Date()) -> String {
+        ageBuckets[ageIndex(created: created, now: now)]
+    }
+
+    static func ageIndex(created: Date, now: Date) -> Int {
+        let days = now.timeIntervalSince(created) / 86_400
+        return days < 1 ? 0 : days <= 7 ? 1 : days <= 30 ? 2 : 3
     }
 
     public enum ReviewStatus: String, CaseIterable, Sendable {

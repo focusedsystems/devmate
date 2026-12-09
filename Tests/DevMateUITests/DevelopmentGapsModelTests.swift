@@ -498,3 +498,72 @@ private extension DevPipelineRun {
         return copy
     }
 }
+
+// MARK: - Graph filters and skill folders
+
+extension DevelopmentGapsModelTests {
+    func testAGraphClickNarrowsTheListAndAGainClearsIt() {
+        let development = model(GapsProvider(), names: ["one", "two"])
+        development.pulls = DevLoaded(value: [pull(1, repo: "one"), pull(2, repo: "two"), pull(3, repo: "two")])
+        let filter = DevChartFilter(.repository, value: "two")
+        development.segment = .pullRequests
+        development.toggleChartFilter(filter, in: .pullRequests)
+        XCTAssertEqual(development.chartFilter, filter)
+        XCTAssertEqual(development.visiblePulls.map(\.number).sorted(), [2, 3])
+        XCTAssertEqual(development.chartPulls.count, 3, "the graphs keep charting every bucket")
+
+        development.toggleChartFilter(filter, in: .pullRequests)
+        XCTAssertNil(development.chartFilter)
+        XCTAssertEqual(development.visiblePulls.count, 3)
+    }
+
+    func testAnotherBucketReplacesTheFilterAndEachSegmentKeepsItsOwn() {
+        let development = model(GapsProvider(), names: ["one", "two"])
+        development.pulls = DevLoaded(value: [pull(1, repo: "one"), pull(2, repo: "two")])
+        development.segment = .pullRequests
+        development.toggleChartFilter(DevChartFilter(.repository, value: "two"), in: .pullRequests)
+        development.toggleChartFilter(DevChartFilter(.repository, value: "one"), in: .pullRequests)
+        XCTAssertEqual(development.visiblePulls.map(\.number), [1])
+        development.toggleChartFilter(DevChartFilter(.outcome, value: "Failed"), in: .pipelines)
+        XCTAssertEqual(development.chartFilters[.pullRequests]?.value, "one")
+        development.segment = .pipelines
+        XCTAssertEqual(development.chartFilter?.dimension, .outcome)
+        development.clearChartFilter(in: .pipelines)
+        XCTAssertNil(development.chartFilter)
+        XCTAssertNotNil(development.chartFilters[.pullRequests])
+    }
+
+    func testSettingSkillFoldersRereadsSkills() async throws {
+        let development = model(GapsProvider())
+        let shared = root.appendingPathComponent("shared", isDirectory: true)
+        let skill = shared.appendingPathComponent("skills/tidy", isDirectory: true)
+        try FileManager.default.createDirectory(at: skill, withIntermediateDirectories: true)
+        try "---\nname: tidy\ndescription: Tidies\n---\n".write(to: skill.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        development.segment = .skills
+        development.setExtraSkillFolders([SkillCatalog.ExtraFolder(source: "Shared", folder: shared)])
+        await wait { development.skills.value.contains { $0.source == "Shared" } }
+        XCTAssertTrue(development.skills.value.contains { $0.name == "tidy" && $0.source == "Shared" })
+    }
+
+    func testSkillFolderEditingAddsEachFolderOnceAndRemoves() {
+        let a = root.appendingPathComponent("a", isDirectory: true)
+        let b = root.appendingPathComponent("b", isDirectory: true)
+        let file = root.appendingPathComponent("note.txt")
+        let isFolder: (URL) -> Bool = { $0.lastPathComponent != "note.txt" }
+        var folders = SkillFolderEditing.adding([a, b, a, file], to: [], isFolder: isFolder)
+        XCTAssertEqual(folders.map(\.source), ["a", "b"])
+        folders = SkillFolderEditing.adding([a], to: folders, isFolder: isFolder)
+        XCTAssertEqual(folders.count, 2)
+        folders = SkillFolderEditing.removing([a.standardizedFileURL.path], from: folders)
+        XCTAssertEqual(folders.map(\.source), ["b"])
+    }
+
+    func testSkillFolderStoreKeepsTheListUnderTheAppsKey() {
+        let store = SkillFolderStore(key: "skillFolders", suiteName: suite)
+        XCTAssertEqual(store.load(), [])
+        let folders = [SkillCatalog.ExtraFolder(source: "Shared", folder: root)]
+        store.save(folders)
+        XCTAssertEqual(SkillFolderStore(key: "skillFolders", suiteName: suite).load(), folders)
+        XCTAssertEqual(SkillFolderStore(key: "other", suiteName: suite).load(), [])
+    }
+}

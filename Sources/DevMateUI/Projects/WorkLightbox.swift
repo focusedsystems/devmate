@@ -184,7 +184,8 @@ struct WorkItemLightboxDetail: View {
         if let item = model.lightboxItem(id) {
             let parts = WorkItemParts(model: model, item: item, links: model.lightboxLinks[id] ?? [],
                                       isFull: model.isLightboxFull(id), isLoading: model.lightboxLoading.contains(id),
-                                      error: model.lightboxErrors[id], relations: model.lightboxRelations[id] ?? [])
+                                      error: model.lightboxErrors[id], relations: model.lightboxRelations[id] ?? [],
+                                      attachments: model.lightboxAttachments[id] ?? [])
             VStack(spacing: 0) {
                 header(item, parts: parts)
                 Divider()
@@ -210,6 +211,7 @@ struct WorkItemLightboxDetail: View {
                             parts.descriptionImages
                             parts.developmentSection
                             parts.relationsSection
+                            parts.attachmentsSection
                         }
                     }
                 } discussion: {
@@ -292,7 +294,7 @@ struct WorkItemLightboxDetail: View {
             }
             if let due = item.dueDate {
                 Label("Due \(due.formatted(date: .abbreviated, time: .omitted))", systemImage: "calendar")
-                    .foregroundStyle(due < Date() && item.isOpen ? Color.red : Color.secondary)
+                    .foregroundStyle(WorkDue.isOverdue(item) ? Color.red : Color.secondary)
             }
             ForEach(item.tags) { TagChip(tag: $0) }
             if let created = item.createdAt {

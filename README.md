@@ -79,6 +79,11 @@ let model = ProjectsModel(
 model.onOpenLane = { request in /* paste request.prompt into a lane */ }
 ```
 
+The table's columns can be shown or hidden by right-clicking its header, and
+the choice is saved per app. Attachments show in the detail pane and the
+lightbox, and download through the provider's `authorize(_:)`, so a file kept
+behind the host's sign-in still saves.
+
 Dragging a card between columns needs the app to declare the card type in its
 `Info.plist`, under `UTExportedTypeDeclarations`: identifier
 `systems.focused.devmate.work-card`, conforming to `public.data`.
@@ -114,6 +119,25 @@ An app can withhold folders by name with `RepoWorkspaceSlots.withheld`. Git is t
 to exclude them, so a withheld file is never listed, shown, searched, counted,
 stashed or committed from the app. A host's diff that cannot be read with
 certainty is held back whole.
+
+Clicking a bar or wedge in the graphs over Pulls, Commits, Pipelines or Skills
+shows only that bucket in the list, and clicking it again shows everything. A
+token under the graphs names the filter and has a button that clears it. An app
+can read or set the filter through `chartFilters`, `toggleChartFilter(_:in:)`
+and `clearChartFilter(in:)`.
+
+Skills reads the repositories, the person's own folders and any extra folders
+the app gives it. `SkillFoldersSettingsView` lets the person add those folders
+in the app's Settings window, keeping the list under a key the app chooses:
+
+```swift
+Settings {
+    SkillFoldersSettingsView(model: development, store: SkillFolderStore(key: "skillFolders"))
+}
+```
+
+An app that keeps the list itself passes a binding instead, with
+`SkillFoldersSettingsView(model:folders:)`.
 
 ### Controls in the view
 
