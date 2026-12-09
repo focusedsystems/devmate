@@ -82,7 +82,6 @@ struct ProjectsTileFilterBar: View {
             Text("Showing \(tile.title)").devFont(.callout, weight: .semibold)
             Button("Clear Filter") { model.tile = nil }
                 .buttonStyle(.link)
-                .keyboardShortcut("k", modifiers: [.command, .shift])
             Spacer()
         }
         .padding(.horizontal, 14)

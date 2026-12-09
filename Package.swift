@@ -13,6 +13,8 @@ let package = Package(
         .library(name: "DevMateGitHub", targets: ["DevMateGitHub"]),
         // The Azure DevOps provider.
         .library(name: "DevMateAzure", targets: ["DevMateAzure"]),
+        // A read-only provider for a Gitea or Forgejo server.
+        .library(name: "DevMateGitea", targets: ["DevMateGitea"]),
         // The Development and Projects views.
         .library(name: "DevMateUI", targets: ["DevMateUI"]),
         // Reports linked worktrees, and removes finished ones when asked.
@@ -27,6 +29,7 @@ let package = Package(
         .target(name: "DevMateGit", dependencies: ["DevMateCore"]),
         .target(name: "DevMateGitHub", dependencies: ["DevMateCore"]),
         .target(name: "DevMateAzure", dependencies: ["DevMateCore"]),
+        .target(name: "DevMateGitea", dependencies: ["DevMateCore"]),
         .target(
             name: "DevMateUI",
             dependencies: ["DevMateCore", "DevMateGit", .product(name: "MarkdownUI", package: "swift-markdown-ui")]
@@ -45,6 +48,7 @@ let package = Package(
         .testTarget(name: "DevMateGitTests", dependencies: ["DevMateCore", "DevMateGit"]),
         .testTarget(name: "DevMateGitHubTests", dependencies: ["DevMateCore", "DevMateGitHub"]),
         .testTarget(name: "DevMateAzureTests", dependencies: ["DevMateCore", "DevMateAzure"]),
+        .testTarget(name: "DevMateGiteaTests", dependencies: ["DevMateCore", "DevMateGitea"]),
         .testTarget(name: "DevMateUITests", dependencies: ["DevMateCore", "DevMateGit", "DevMateUI"]),
     ],
     swiftLanguageModes: [.v6]
