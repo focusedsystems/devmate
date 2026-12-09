@@ -1,3 +1,4 @@
+import CoreServices
 import DevMateCore
 import SwiftUI
 import XCTest
@@ -123,5 +124,25 @@ final class ProjectsLastGapsTests: XCTestCase {
         XCTAssertNil(followed("https://storage.example.net/b"))
         XCTAssertNil(followed("http://dev.example.com/b"))
         XCTAssertNil(followed("https://dev.example.com:8443/b"))
+    }
+
+    func testADownloadedFileIsQuarantined() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("devmate-q-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("log.txt")
+        try Data("hello".utf8).write(to: file)
+        try WorkAttachmentDownload.place(file, source: URL(string: "https://files.example.com/log.txt"), agent: "DevMate Tests")
+        let size = getxattr(file.path, "com.apple.quarantine", nil, 0, 0, 0)
+        XCTAssertGreaterThan(size, 0, "the quarantine attribute is set")
+        let properties = try file.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties
+        XCTAssertEqual(properties?[kLSQuarantineAgentNameKey as String] as? String, "DevMate Tests")
+        XCTAssertEqual(properties?[kLSQuarantineTypeKey as String] as? String, kLSQuarantineTypeWebDownload as String)
+    }
+
+    func testAFileThatCannotBeQuarantinedIsRemoved() {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("devmate-missing-\(UUID().uuidString)")
+        XCTAssertThrowsError(try WorkAttachmentDownload.place(missing, source: nil, agent: "DevMate Tests"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
     }
 }

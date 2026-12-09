@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import DevMateCore
 import Foundation
 
@@ -69,7 +70,29 @@ enum WorkAttachmentDownload {
 
     static let session = URLSession(configuration: .ephemeral, delegate: RedirectGuard(), delegateQueue: nil)
 
-    /// Reads the attachment and moves it to `destination`.
+    /// Marks a downloaded file as coming from the web, as a browser does, so
+    /// Gatekeeper checks it before it opens. Throws when the mark cannot be set.
+    static func quarantine(_ file: URL, source: URL?, agent: String = WorkAttachmentDownload.agentName) throws {
+        var properties: [String: Any] = [
+            kLSQuarantineAgentNameKey as String: agent,
+            kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String,
+        ]
+        if let source { properties[kLSQuarantineDataURLKey as String] = source }
+        var values = URLResourceValues()
+        values.quarantineProperties = properties
+        var target = file
+        try target.setResourceValues(values)
+    }
+
+    /// The app's own name, for the quarantine record.
+    static var agentName: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? ProcessInfo.processInfo.processName
+    }
+
+    /// Reads the attachment, moves it to `destination` and quarantines it.
+    /// When the quarantine mark cannot be set the file is removed, so it is
+    /// never left looking safe.
     static func fetch(_ request: URLRequest, to destination: URL) async throws {
         let (temporary, response) = try await session.download(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
@@ -80,6 +103,17 @@ enum WorkAttachmentDownload {
             _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
         } else {
             try FileManager.default.moveItem(at: temporary, to: destination)
+        }
+        try place(destination, source: request.url)
+    }
+
+    /// The step after a download lands: quarantine it, or remove it.
+    static func place(_ file: URL, source: URL?, agent: String = WorkAttachmentDownload.agentName) throws {
+        do {
+            try quarantine(file, source: source, agent: agent)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw ProjectsProviderError("It could not be marked as downloaded from the web, so it was removed: \(error.localizedDescription)")
         }
     }
 }
