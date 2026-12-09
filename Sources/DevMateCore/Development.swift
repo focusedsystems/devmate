@@ -59,12 +59,40 @@ public struct DevPipelineRun: Codable, Hashable, Identifiable, Sendable {
     public var startedAt: Date?
     public var updatedAt: Date?
     public var url: String
+    /// Who or what started it, when the host says.
+    public var triggeredBy: String?
+    /// The host's number for the run, such as a build number. Nil when it
+    /// has none beyond `runID`.
+    public var runNumber: String?
+    /// The commit the run built.
+    public var commitSHA: String?
+    /// The pipeline's own id on its host, to find its latest run.
+    public var definitionID: Int?
+    /// Held on an approval, when the host's own listing says so. Approvals a
+    /// provider reads separately are in `DevelopmentProvider.pendingApprovals`.
+    public var awaitingApproval = false
+    /// Finished with some steps failed and the rest passed. Counts as failed
+    /// when asking whether a pipeline is failing.
+    public var isPartial = false
 
     public var id: String { "\(repoID)/\(runID)" }
 
+    /// A key shared by every run of one pipeline in one repository.
+    public var pipelineKey: String { "\(repoID)/" + (definitionID.map(String.init) ?? pipeline) }
+
+    /// Failed, or partly failed.
+    public var isFailing: Bool { state == .failed || isPartial }
+
     public init(repoID: String, repo: String, runID: Int, title: String, pipeline: String, branch: String?,
                 event: String?, state: State, isFinished: Bool, detail: String, startedAt: Date?, updatedAt: Date?,
-                url: String) {
+                url: String, triggeredBy: String? = nil, runNumber: String? = nil, commitSHA: String? = nil,
+                definitionID: Int? = nil, awaitingApproval: Bool = false, isPartial: Bool = false) {
+        self.triggeredBy = triggeredBy
+        self.runNumber = runNumber
+        self.commitSHA = commitSHA
+        self.definitionID = definitionID
+        self.awaitingApproval = awaitingApproval
+        self.isPartial = isPartial
         self.repoID = repoID
         self.repo = repo
         self.runID = runID
@@ -84,6 +112,35 @@ public struct DevPipelineRun: Codable, Hashable, Identifiable, Sendable {
     public func duration(now: Date = Date()) -> TimeInterval? {
         guard let startedAt else { return nil }
         return max(0, (isFinished ? (updatedAt ?? now) : now).timeIntervalSince(startedAt))
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case repoID, repo, runID, title, pipeline, branch, event, state, isFinished, detail, startedAt, updatedAt, url
+        case triggeredBy, runNumber, commitSHA, definitionID, awaitingApproval, isPartial
+    }
+
+    /// Reads what an older version cached, which lacks the newer fields.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        repoID = try c.decode(String.self, forKey: .repoID)
+        repo = try c.decode(String.self, forKey: .repo)
+        runID = try c.decode(Int.self, forKey: .runID)
+        title = try c.decode(String.self, forKey: .title)
+        pipeline = try c.decode(String.self, forKey: .pipeline)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        event = try c.decodeIfPresent(String.self, forKey: .event)
+        state = try c.decode(State.self, forKey: .state)
+        isFinished = try c.decode(Bool.self, forKey: .isFinished)
+        detail = try c.decode(String.self, forKey: .detail)
+        startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+        url = try c.decode(String.self, forKey: .url)
+        triggeredBy = try c.decodeIfPresent(String.self, forKey: .triggeredBy)
+        runNumber = try c.decodeIfPresent(String.self, forKey: .runNumber)
+        commitSHA = try c.decodeIfPresent(String.self, forKey: .commitSHA)
+        definitionID = try c.decodeIfPresent(Int.self, forKey: .definitionID)
+        awaitingApproval = try c.decodeIfPresent(Bool.self, forKey: .awaitingApproval) ?? false
+        isPartial = try c.decodeIfPresent(Bool.self, forKey: .isPartial) ?? false
     }
 }
 
@@ -116,6 +173,105 @@ public enum DevReviewState: String, Codable, Sendable {
     case none = "No review"
 }
 
+/// Where a pull request stands.
+public enum DevPullState: String, Codable, CaseIterable, Sendable {
+    case open, draft, merged, closed
+
+    public var title: String {
+        switch self {
+        case .open: "Open"
+        case .draft: "Draft"
+        case .merged: "Merged"
+        case .closed: "Closed"
+        }
+    }
+
+    /// Still open for review and merging. Merged and closed pull requests
+    /// take no more verbs.
+    public var isOpen: Bool { self == .open || self == .draft }
+}
+
+/// A reviewer's standing on a pull request.
+public enum DevReviewVote: Int, Codable, Sendable {
+    case rejected = -10
+    case waitingForAuthor = -5
+    case noVote = 0
+    case approvedWithSuggestions = 5
+    case approved = 10
+
+    /// An Azure DevOps style vote number, tolerating one it does not know.
+    public init(vote: Int?) {
+        self = vote.flatMap(DevReviewVote.init(rawValue:)) ?? .noVote
+    }
+
+    /// A GitHub style review state, such as `APPROVED`.
+    public init(reviewState: String?) {
+        switch reviewState?.uppercased() {
+        case "APPROVED": self = .approved
+        case "CHANGES_REQUESTED": self = .rejected
+        case "COMMENTED": self = .approvedWithSuggestions
+        default: self = .noVote
+        }
+    }
+
+    public var isApproval: Bool { self == .approved || self == .approvedWithSuggestions }
+    public var isChangeRequest: Bool { self == .rejected || self == .waitingForAuthor }
+}
+
+/// One person or team asked to review a pull request.
+public struct DevReviewer: Codable, Hashable, Identifiable, Sendable {
+    public var name: String
+    public var vote: DevReviewVote
+    public var isRequired: Bool
+
+    public var id: String { name.lowercased() }
+
+    public init(name: String, vote: DevReviewVote = .noVote, isRequired: Bool = false) {
+        self.name = name
+        self.vote = vote
+        self.isRequired = isRequired
+    }
+
+    /// Up to two letters for a reviewer's badge.
+    public var initials: String {
+        let parts = name.split(whereSeparator: { " .-_".contains($0) }).prefix(2)
+        let letters = parts.compactMap(\.first).map(String.init)
+        return letters.isEmpty ? "?" : letters.joined().uppercased()
+    }
+}
+
+/// How the signed-in person relates to a pull request.
+public enum DevPullRelation: String, Codable, CaseIterable, Sendable {
+    case createdByMe
+    case reviewRequested
+    case involved
+
+    public var title: String {
+        switch self {
+        case .createdByMe: "Created by me"
+        case .reviewRequested: "Review requested"
+        case .involved: "Involving me"
+        }
+    }
+}
+
+/// A recent comment or review on a pull request, for an activity feed.
+public struct DevRecentComment: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var author: String
+    public var body: String
+    public var date: Date?
+    public var url: String?
+
+    public init(id: String, author: String, body: String, date: Date?, url: String? = nil) {
+        self.id = id
+        self.author = author
+        self.body = body
+        self.date = date
+        self.url = url
+    }
+}
+
 public struct DevPullRequest: Codable, Hashable, Identifiable, Sendable {
     /// The registry id of the repository. Names can repeat across owners.
     public var repoID: String
@@ -131,17 +287,50 @@ public struct DevPullRequest: Codable, Hashable, Identifiable, Sendable {
     public var review: DevReviewState
     public var updatedAt: Date?
     public var url: String
-    /// Who is asked to review it or has, by the same kind of name as
-    /// `author`. Nil when the host did not say.
-    public var reviewers: [String]?
+    /// Who is asked to review it or has, with their votes.
+    public var reviewerDetails: [DevReviewer]
+    public var createdAt: Date?
+    /// Open, draft, merged or closed. Merged and closed take no verbs.
+    public var state: DevPullState
+    public var hasConflicts: Bool
+    /// People's comment threads, not the host's own notes.
+    public var commentCount: Int
+    /// How the signed-in person relates to it, when the host says. Empty when
+    /// the host does not say; Mine then falls back to the names in `author`
+    /// and `reviewerDetails`.
+    public var relations: Set<DevPullRelation>
+    /// The latest comments and reviews, newest first.
+    public var recentComments: [DevRecentComment]
+    /// What the host prefixes its reference with: `#` or `!`.
+    public var referencePrefix: String
 
     public var id: String { "\(repoID)#\(number)" }
+
+    /// The reference people type and paste, such as `#12` or `!12`.
+    public var reference: String { "\(referencePrefix)\(number)" }
+
+    /// Who is asked to review it or has, by the same kind of name as
+    /// `author`. Nil when the host did not say. A compatible view of
+    /// `reviewerDetails`.
+    public var reviewers: [String]? {
+        get { reviewerDetails.isEmpty ? nil : reviewerDetails.map(\.name) }
+        set { reviewerDetails = (newValue ?? []).map { DevReviewer(name: $0) } }
+    }
+
+    /// The later of when it was opened and when it last changed, for sorting.
+    public var lastActivity: Date { max(updatedAt ?? .distantPast, createdAt ?? .distantPast) }
+
+    /// It changed after it was opened, so the row says Updated, not Created.
+    public var wasUpdatedAfterCreation: Bool {
+        guard let createdAt, let updatedAt else { return false }
+        return updatedAt.timeIntervalSince(createdAt) > 60
+    }
 
     /// Whether `viewer` opened it or is one of its reviewers. Names are
     /// compared without case, since hosts are inconsistent about it.
     public func involves(_ viewer: DevViewer?) -> Bool {
         guard let viewer, !viewer.names.isEmpty else { return false }
-        let people = ([author] + (reviewers ?? []).map(Optional.some)).compactMap { $0?.lowercased() }
+        let people = ([author] + reviewerDetails.map { Optional($0.name) }).compactMap { $0?.lowercased() }
         return people.contains { viewer.names.contains($0) }
     }
 
@@ -151,10 +340,27 @@ public struct DevPullRequest: Codable, Hashable, Identifiable, Sendable {
         return viewer.names.contains(author)
     }
 
+    /// Whether it is the signed-in person's: the host's relations when it
+    /// gave any, else the names in `viewer`.
+    public func isMine(viewer: DevViewer?) -> Bool {
+        relations.isEmpty ? involves(viewer) : true
+    }
+
+    /// Whether someone else opened it, by the host's relations when it gave
+    /// any, else by `viewer`'s names. False when neither says who is signed in.
+    public func isOthers(viewer: DevViewer?) -> Bool {
+        if !relations.isEmpty { return !relations.contains(.createdByMe) }
+        guard let viewer, !viewer.names.isEmpty else { return false }
+        return !isAuthored(by: viewer)
+    }
+
     public init(repoID: String, repo: String, number: Int, title: String, author: String?, headBranch: String?,
                 baseBranch: String?, isDraft: Bool, checks: DevChecks, review: DevReviewState, updatedAt: Date?,
-                url: String, reviewers: [String]? = nil) {
-        self.reviewers = reviewers
+                url: String, reviewers: [String]? = nil, reviewerDetails: [DevReviewer]? = nil,
+                createdAt: Date? = nil, state: DevPullState? = nil, hasConflicts: Bool = false, commentCount: Int = 0,
+                relations: Set<DevPullRelation> = [], recentComments: [DevRecentComment] = [],
+                referencePrefix: String = "#") {
+        self.reviewerDetails = reviewerDetails ?? (reviewers ?? []).map { DevReviewer(name: $0) }
         self.repoID = repoID
         self.repo = repo
         self.number = number
@@ -167,6 +373,72 @@ public struct DevPullRequest: Codable, Hashable, Identifiable, Sendable {
         self.review = review
         self.updatedAt = updatedAt
         self.url = url
+        self.createdAt = createdAt
+        self.state = state ?? (isDraft ? .draft : .open)
+        self.hasConflicts = hasConflicts
+        self.commentCount = commentCount
+        self.relations = relations
+        self.recentComments = recentComments
+        self.referencePrefix = referencePrefix
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case repoID, repo, number, title, author, headBranch, baseBranch, isDraft, checks, review, updatedAt, url
+        case reviewers, reviewerDetails, createdAt, state, hasConflicts, commentCount, relations, recentComments
+        case referencePrefix
+    }
+
+    /// Reads what an older version cached, which lacks the newer fields.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        repoID = try c.decode(String.self, forKey: .repoID)
+        repo = try c.decode(String.self, forKey: .repo)
+        number = try c.decode(Int.self, forKey: .number)
+        title = try c.decode(String.self, forKey: .title)
+        author = try c.decodeIfPresent(String.self, forKey: .author)
+        headBranch = try c.decodeIfPresent(String.self, forKey: .headBranch)
+        baseBranch = try c.decodeIfPresent(String.self, forKey: .baseBranch)
+        isDraft = try c.decode(Bool.self, forKey: .isDraft)
+        checks = try c.decode(DevChecks.self, forKey: .checks)
+        review = try c.decode(DevReviewState.self, forKey: .review)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+        url = try c.decode(String.self, forKey: .url)
+        if let details = try c.decodeIfPresent([DevReviewer].self, forKey: .reviewerDetails) {
+            reviewerDetails = details
+        } else {
+            reviewerDetails = (try c.decodeIfPresent([String].self, forKey: .reviewers) ?? []).map { DevReviewer(name: $0) }
+        }
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
+        state = try c.decodeIfPresent(DevPullState.self, forKey: .state) ?? (isDraft ? .draft : .open)
+        hasConflicts = try c.decodeIfPresent(Bool.self, forKey: .hasConflicts) ?? false
+        commentCount = try c.decodeIfPresent(Int.self, forKey: .commentCount) ?? 0
+        relations = try c.decodeIfPresent(Set<DevPullRelation>.self, forKey: .relations) ?? []
+        recentComments = try c.decodeIfPresent([DevRecentComment].self, forKey: .recentComments) ?? []
+        referencePrefix = try c.decodeIfPresent(String.self, forKey: .referencePrefix) ?? "#"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(repoID, forKey: .repoID)
+        try c.encode(repo, forKey: .repo)
+        try c.encode(number, forKey: .number)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(author, forKey: .author)
+        try c.encodeIfPresent(headBranch, forKey: .headBranch)
+        try c.encodeIfPresent(baseBranch, forKey: .baseBranch)
+        try c.encode(isDraft, forKey: .isDraft)
+        try c.encode(checks, forKey: .checks)
+        try c.encode(review, forKey: .review)
+        try c.encodeIfPresent(updatedAt, forKey: .updatedAt)
+        try c.encode(url, forKey: .url)
+        try c.encode(reviewerDetails, forKey: .reviewerDetails)
+        try c.encodeIfPresent(createdAt, forKey: .createdAt)
+        try c.encode(state, forKey: .state)
+        try c.encode(hasConflicts, forKey: .hasConflicts)
+        try c.encode(commentCount, forKey: .commentCount)
+        try c.encode(relations, forKey: .relations)
+        try c.encode(recentComments, forKey: .recentComments)
+        try c.encode(referencePrefix, forKey: .referencePrefix)
     }
 }
 
@@ -187,6 +459,25 @@ public struct DevPullComment: Hashable, Identifiable, Sendable {
         self.body = body
         self.date = date
         self.url = url
+    }
+}
+
+/// One check or branch policy on a pull request.
+public struct DevPullCheck: Codable, Hashable, Identifiable, Sendable {
+    public enum State: String, Codable, Sendable { case pending, success, failure, neutral, skipped }
+
+    public var name: String
+    public var state: State
+    public var isRequired: Bool
+    public var detailsURL: String?
+
+    public var id: String { name + ":" + (detailsURL ?? "") }
+
+    public init(name: String, state: State, isRequired: Bool = false, detailsURL: String? = nil) {
+        self.name = name
+        self.state = state
+        self.isRequired = isRequired
+        self.detailsURL = detailsURL
     }
 }
 
@@ -212,6 +503,9 @@ public struct DevPullDetail: Hashable, Sendable {
     public var diffIsWithheld = false
     /// Files taken out of the diff because the app withholds them.
     public var withheldFiles = 0
+    /// Each check or branch policy and where it stands. Empty when the host
+    /// has none to list.
+    public var checks: [DevPullCheck] = []
 
     public init(body: String, headSHA: String, baseRef: String, baseSHA: String, commits: [DevCommit],
                 comments: [DevPullComment], diff: String, truncated: Bool) {
@@ -240,6 +534,9 @@ public enum DevMergeMethod: String, CaseIterable, Hashable, Sendable {
     case squash = "Squash"
     case merge = "Merge Commit"
     case rebase = "Rebase"
+    /// Completes with the merge settings already on the pull request. Only a
+    /// provider that lists it in `DevelopmentProvider.mergeMethods` takes it.
+    case pullRequestSettings = "Pull Request Settings"
 }
 
 /// What a person can do to a pull request from the viewer.
@@ -295,6 +592,58 @@ public protocol DevelopmentProvider: Sendable {
     /// host could not produce it, such as a commit too large to diff. The
     /// default throws `CommitDiffUnsupported`.
     func commitDiff(of commit: DevCommit, in repo: DevRepo) throws -> String?
+
+    // MARK: Optional hooks. Each has a default, so a provider adds only what its host can do.
+
+    /// The merge methods a person may pick for this host. A method not listed
+    /// is never offered, and the provider refuses it.
+    var mergeMethods: [DevMergeMethod] { get }
+    /// Commits of `repo` made since `date`, newest first. The default reads
+    /// `commits(in:)` and keeps those since.
+    func commits(in repo: DevRepo, since date: Date?) throws -> [DevCommit]
+    /// The files one commit changed, for a commit whose diff cannot be had,
+    /// such as one with no local clone. The default throws
+    /// `CommitChangesUnsupported`.
+    func commitChanges(of commit: DevCommit, in repo: DevRepo) throws -> [DevCommitChange]
+    /// The runs of one pipeline, newest first, so a link to a pipeline opens
+    /// its latest run. Nil when it has none. The default throws
+    /// `SingleItemUnsupported`.
+    func latestRun(definition: String, in repo: DevRepo) throws -> DevPipelineRun?
+    /// Open pull requests the host knows of beyond the registry's repositories,
+    /// such as every one the signed-in person is part of. Rows name a stand-in
+    /// `repoID` for a repository the registry does not list. Nil, the default,
+    /// reads only the registry's repositories.
+    func discoverPulls() async throws -> [DevPullRequest]?
+    /// Recent runs beyond the registry's repositories. Nil by default.
+    func discoverRuns() async throws -> [DevPipelineRun]?
+    /// Recent commits beyond the registry's repositories, made since `date`.
+    /// Nil by default.
+    func discoverCommits(since date: Date?) async throws -> [DevCommit]?
+    /// The approvals holding each of `runs`, by run id, for the list's badge
+    /// and Approval pill. Only active runs need an answer. The default asks
+    /// each one's `runDetail(for:in:)`; a host that lists them in one call
+    /// answers faster.
+    func pendingApprovals(for runs: [DevPipelineRun], in repo: DevRepo) async throws -> [Int: [RunApproval]]
+}
+
+/// One file a commit changed.
+public struct DevCommitChange: Codable, Hashable, Identifiable, Sendable {
+    public enum Kind: String, Codable, Sendable { case added, modified, removed, renamed, other }
+
+    public var path: String
+    public var kind: Kind
+    public var id: String { path }
+
+    public init(path: String, kind: Kind) {
+        self.path = path
+        self.kind = kind
+    }
+}
+
+/// What a provider that cannot list a commit's changed files throws.
+public struct CommitChangesUnsupported: LocalizedError, Sendable {
+    public init() {}
+    public var errorDescription: String? { "This host cannot list a commit's changed files here." }
 }
 
 /// What a provider that cannot show one commit's changes throws.
@@ -315,4 +664,29 @@ public extension DevelopmentProvider {
     func runDetail(for run: DevPipelineRun, in repo: DevRepo) -> (any RunDetailProvider)? { nil }
     func viewer() throws -> DevViewer? { nil }
     func commitDiff(of commit: DevCommit, in repo: DevRepo) throws -> String? { throw CommitDiffUnsupported() }
+    var mergeMethods: [DevMergeMethod] { [.squash, .merge, .rebase] }
+
+    func commits(in repo: DevRepo, since date: Date?) throws -> [DevCommit] {
+        let rows = try commits(in: repo)
+        guard let date else { return rows }
+        return rows.filter { ($0.date ?? .distantFuture) >= date }
+    }
+
+    func commitChanges(of commit: DevCommit, in repo: DevRepo) throws -> [DevCommitChange] {
+        throw CommitChangesUnsupported()
+    }
+
+    func latestRun(definition: String, in repo: DevRepo) throws -> DevPipelineRun? { throw SingleItemUnsupported() }
+    func discoverPulls() async throws -> [DevPullRequest]? { nil }
+    func discoverRuns() async throws -> [DevPipelineRun]? { nil }
+    func discoverCommits(since date: Date?) async throws -> [DevCommit]? { nil }
+
+    func pendingApprovals(for runs: [DevPipelineRun], in repo: DevRepo) async throws -> [Int: [RunApproval]] {
+        var found: [Int: [RunApproval]] = [:]
+        for run in runs where !run.isFinished {
+            guard let detail = runDetail(for: run, in: repo) else { continue }
+            if let approvals = try? await detail.approvals(), !approvals.isEmpty { found[run.runID] = approvals }
+        }
+        return found
+    }
 }

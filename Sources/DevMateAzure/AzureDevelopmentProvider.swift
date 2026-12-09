@@ -33,6 +33,8 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
     }
 
     public var kind: RepoProviderKind { .azureDevOps }
+    /// Completing can also use the settings already on the pull request.
+    public var mergeMethods: [DevMergeMethod] { [.squash, .merge, .rebase, .pullRequestSettings] }
     public var capabilities: ProviderCapabilities { [.pullRequests, .commits, .pipelines] }
     /// Images in Azure DevOps need its sign-in, so none load.
     public func allowsImage(_ url: URL?) -> Bool { false }
@@ -167,6 +169,56 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
             var named = repo
             named.name = build.repository?.name ?? repo.name
             return .run(AzureMapping.run(build, repo: named, project: project, cli: cli))
+        case .pipeline:
+            guard let run = try latestRun(definition: address.item, in: repo) else {
+                throw AzureCLIError("\(address.title) has no runs.")
+            }
+            return .run(run)
+        }
+    }
+
+    public func latestRun(definition: String, in repo: DevRepo) throws -> DevPipelineRun? {
+        let (project, _) = try cli.address(of: repo)
+        let id: Int
+        if let number = Int(definition) {
+            id = number
+        } else {
+            let found = try cli.decode(AzList<AzDefinition>.self, project: project, path: "build/definitions",
+                                       query: [("name", definition)]).value
+            guard let first = found.first else { throw AzureCLIError("No pipeline is named \(definition).") }
+            id = first.id
+        }
+        let builds = try cli.decode(AzList<AzBuild>.self, project: project, path: "build/builds",
+                                    query: [("definitions", "\(id)"), ("$top", "1"),
+                                            ("queryOrder", "queueTimeDescending")]).value
+        return builds.first.map { AzureMapping.run($0, repo: repo, project: project, cli: cli) }
+    }
+
+    public func commits(in repo: DevRepo, since date: Date?) throws -> [DevCommit] {
+        guard let date else { return try commits(in: repo) }
+        let (project, name) = try cli.address(of: repo)
+        let rows = try cli.decode(AzList<AzCommit>.self, project: project, path: repoPath(name) + "/commits",
+                                  query: [("searchCriteria.fromDate", ISO8601DateFormatter().string(from: date)),
+                                          ("searchCriteria.$top", "100")]).value
+        let branch = (try? repository(name, project: project))?.defaultBranch.map(Self.branchName)
+        return rows.map {
+            DevCommit(repoID: repo.id, repo: repo.name, sha: $0.commitId, message: $0.comment ?? "",
+                      author: $0.author?.name, date: $0.author?.date,
+                      url: cli.webURL(project: project, repo: name, suffix: "commit/\($0.commitId)"), branch: branch)
+        }
+    }
+
+    /// The files a commit changed, from the API, so a commit shows its files
+    /// without a local clone. Folders are left out.
+    public func commitChanges(of commit: DevCommit, in repo: DevRepo) throws -> [DevCommitChange] {
+        try require(commit.repoID, in: repo)
+        let (project, name) = try cli.address(of: repo)
+        let page = try cli.decode(AzCommitChanges.self, project: project,
+                                  path: repoPath(name) + "/commits/\(commit.sha)/changes", query: [("$top", "200")])
+        return page.changes.compactMap { change in
+            guard change.item?.isFolder != true, let path = change.item?.path, !path.isEmpty else { return nil }
+            return DevCommitChange(path: path.hasPrefix("/") ? String(path.dropFirst()) : path,
+                                   kind: AzureMapping.changeKind(change.changeType))
         }
     }
 
@@ -206,15 +258,28 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
             }
             let threads = try cli.decode(AzList<AzThread>.self, project: project, path: base + "/threads").value
             let comments = Self.comments(threads)
+            let checks = Self.policyChecks(before, project: project, number: pull.number, cli: cli)
             let diff = Self.localDiff(in: repo, base: baseSHA, head: head)
             let after = try self.pull(pull.number, project: project, name: name)
             guard after.lastMergeSourceCommit?.commitId == head else { continue }
             let text = diff ?? ""
-            return DevPullDetail(body: before.description ?? "", headSHA: head, baseRef: baseRef, baseSHA: baseSHA,
-                                 commits: commits, comments: comments, diff: String(text.prefix(Self.textLimit)),
-                                 truncated: diff == nil || text.count > Self.textLimit)
+            var detail = DevPullDetail(body: before.description ?? "", headSHA: head, baseRef: baseRef, baseSHA: baseSHA,
+                                       commits: commits, comments: comments, diff: String(text.prefix(Self.textLimit)),
+                                       truncated: diff == nil || text.count > Self.textLimit)
+            detail.checks = checks
+            return detail
         }
         throw AzureCLIError("#\(pull.number) kept changing while it was being read. Try again.")
+    }
+
+    /// The pull request's branch policies and where each stands. Empty when
+    /// the host will not say, such as for a person without access to them.
+    static func policyChecks(_ pull: AzPull, project: String, number: Int, cli: AzureCLI) -> [DevPullCheck] {
+        guard let projectID = pull.repository?.project?.id else { return [] }
+        let artifact = "vstfs:///CodeReview/CodeReviewId/\(projectID)/\(number)"
+        guard let found = try? cli.decode(AzPolicyEvaluations.self, project: project, path: "policy/evaluations",
+                                          query: [("artifactId", artifact)], apiVersion: "7.1-preview.1") else { return [] }
+        return found.value.compactMap { AzureMapping.check($0, project: project, cli: cli) }
     }
 
     /// Comments people wrote, and the system's notes about votes, reviewers
@@ -355,10 +420,14 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
             return [Call(method: "PATCH", path: pull, body: AzureJSON.text(["isDraft": true]))]
         case .close:
             return [Call(method: "PATCH", path: pull, body: AzureJSON.text(["status": "abandoned"]))]
+        case .merge(.pullRequestSettings, let head, _):
+            // The completion options already on the pull request apply.
+            return [Call(method: "PATCH", path: pull,
+                         body: AzureJSON.text(["status": "completed", "lastMergeSourceCommit": ["commitId": head]]))]
         case .merge(let method, let head, _):
             let strategy = switch method {
             case .squash: "squash"
-            case .merge: "noFastForward"
+            case .merge, .pullRequestSettings: "noFastForward"
             case .rebase: "rebase"
             }
             // No policy bypass: branch policies decide whether this completes.

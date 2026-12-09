@@ -18,8 +18,14 @@ struct AzPull: Decodable {
         var vote: Int?
         var displayName: String?
         var uniqueName: String?
+        var isRequired: Bool?
     }
-    struct Repository: Decodable { var id: String?; var name: String? }
+    struct Repository: Decodable {
+        struct Project: Decodable { var id: String? }
+        var id: String?
+        var name: String?
+        var project: Project?
+    }
 
     var pullRequestId: Int
     var title: String
@@ -35,6 +41,43 @@ struct AzPull: Decodable {
     var lastMergeTargetCommit: Commit?
     var repository: Repository?
     var forkSource: AzForkSource?
+    /// `succeeded`, `conflicts`, `rejectedByPolicy`, `queued` or `failure`.
+    var mergeStatus: String?
+}
+
+/// `GET policy/evaluations` for one pull request.
+struct AzPolicyEvaluations: Decodable {
+    struct Evaluation: Decodable {
+        struct Configuration: Decodable {
+            struct Kind: Decodable { var displayName: String? }
+            struct Settings: Decodable { var displayName: String? }
+            var isBlocking: Bool?
+            var type: Kind?
+            var settings: Settings?
+        }
+        struct Context: Decodable { var buildId: Int? }
+        var status: String?
+        var configuration: Configuration?
+        var context: Context?
+    }
+
+    var value: [Evaluation]
+}
+
+/// `GET commits/{id}/changes`.
+struct AzCommitChanges: Decodable {
+    struct Change: Decodable {
+        struct Item: Decodable { var path: String?; var isFolder: Bool? }
+        var changeType: String?
+        var item: Item?
+    }
+
+    var changes: [Change]
+}
+
+struct AzDefinition: Decodable {
+    var id: Int
+    var name: String?
 }
 
 struct AzForkSource: Decodable {
@@ -100,6 +143,7 @@ struct AzBuild: Decodable {
     var startTime: Date?
     var finishTime: Date?
     var triggerInfo: [String: String]?
+    var requestedFor: AzIdentity?
     var repository: Repository?
     var _links: Links?
 
@@ -194,7 +238,54 @@ enum AzureMapping {
                               isFinished: (build.status ?? "").lowercased() == "completed", detail: detail,
                               startedAt: build.startTime ?? build.queueTime, updatedAt: build.finishTime,
                               url: build._links?.web?.href
-                                  ?? "\(cli.organization)/\(AzureCLI.encode(project))/_build/results?buildId=\(build.id)")
+                                  ?? "\(cli.organization)/\(AzureCLI.encode(project))/_build/results?buildId=\(build.id)",
+                              triggeredBy: build.requestedFor?.displayName ?? build.requestedFor?.uniqueName,
+                              runNumber: build.buildNumber, commitSHA: build.sourceVersion,
+                              definitionID: build.definition?.id,
+                              isPartial: (build.result ?? "").lowercased() == "partiallysucceeded")
+    }
+
+    /// Where a pull request stands, by Azure DevOps' own status word.
+    static func pullState(_ pull: AzPull) -> DevPullState {
+        switch (pull.status ?? "").lowercased() {
+        case "completed": return .merged
+        case "abandoned": return .closed
+        default: return pull.isDraft == true ? .draft : .open
+        }
+    }
+
+    static func reviewers(_ rows: [AzPull.Reviewer]?) -> [DevReviewer] {
+        (rows ?? []).compactMap { row in
+            guard let name = row.displayName ?? row.uniqueName else { return nil }
+            return DevReviewer(name: name, vote: DevReviewVote(vote: row.vote), isRequired: row.isRequired == true)
+        }
+    }
+
+    /// One branch policy as the checks list shows it.
+    static func check(_ evaluation: AzPolicyEvaluations.Evaluation, project: String, cli: AzureCLI) -> DevPullCheck? {
+        let configuration = evaluation.configuration
+        guard let name = configuration?.settings?.displayName ?? configuration?.type?.displayName else { return nil }
+        let state: DevPullCheck.State
+        switch (evaluation.status ?? "").lowercased() {
+        case "approved": state = .success
+        case "rejected", "broken": state = .failure
+        case "running", "queued": state = .pending
+        case "notapplicable": state = .skipped
+        default: state = .neutral
+        }
+        let details = evaluation.context?.buildId.map {
+            "\(cli.organization)/\(AzureCLI.encode(project))/_build/results?buildId=\($0)"
+        }
+        return DevPullCheck(name: name, state: state, isRequired: configuration?.isBlocking == true, detailsURL: details)
+    }
+
+    static func changeKind(_ type: String?) -> DevCommitChange.Kind {
+        let text = (type ?? "").lowercased()
+        if text.contains("add") { return .added }
+        if text.contains("delete") { return .removed }
+        if text.contains("rename") { return .renamed }
+        if text.contains("edit") { return .modified }
+        return .other
     }
 
     static func pull(_ pull: AzPull, repo: DevRepo, project: String, name: String, cli: AzureCLI) -> DevPullRequest {
@@ -204,7 +295,8 @@ enum AzureMapping {
                        isDraft: pull.isDraft == true, checks: DevChecks(), review: review(pull.reviewers),
                        updatedAt: pull.creationDate,
                        url: cli.webURL(project: project, repo: name, suffix: "pullrequest/\(pull.pullRequestId)"),
-                       reviewers: (pull.reviewers ?? []).compactMap { $0.displayName ?? $0.uniqueName })
+                       reviewerDetails: reviewers(pull.reviewers), createdAt: pull.creationDate, state: pullState(pull),
+                       hasConflicts: (pull.mergeStatus ?? "").lowercased() == "conflicts", referencePrefix: "!")
     }
 
     /// Azure DevOps' vote values.

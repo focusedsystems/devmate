@@ -65,6 +65,16 @@ public struct GitHubCLI: Sendable {
         }
     }
 
+    /// Commits made since `date`, newest first.
+    public func commits(repo: String, since date: Date, limit: Int = 100) throws -> [GitHubCommit] {
+        let stamp = ISO8601DateFormatter().string(from: date)
+        let rows = try decode([RESTCommit].self, ["api", "repos/\(slug(repo))/commits?per_page=\(limit)&since=\(stamp)"])
+        return rows.map {
+            GitHubCommit(repo: repo, sha: $0.sha, message: $0.commit.message, authorName: $0.commit.author?.name,
+                         authorLogin: $0.author?.login, date: $0.commit.author?.date, url: $0.html_url)
+        }
+    }
+
     /// How long a link waits for the one item it names.
     public static let itemTimeout: TimeInterval = 20
 
@@ -96,10 +106,18 @@ public struct GitHubCLI: Sendable {
         return row
     }
 
-    static let runFields = "databaseId,displayTitle,workflowName,headBranch,event,status,conclusion,createdAt,startedAt,updatedAt,url,number,attempt"
+    static let runFields = "databaseId,displayTitle,workflowName,headBranch,event,status,conclusion,createdAt,startedAt,updatedAt,url,number,attempt,headSha,workflowDatabaseId"
 
     public func runs(repo: String, limit: Int = 20) throws -> [WorkflowRun] {
         var rows = try decode([WorkflowRun].self, ["run", "list", "-R", slug(repo), "--limit", "\(limit)", "--json", Self.runFields])
+        for index in rows.indices { rows[index].repo = repo }
+        return rows
+    }
+
+    /// The newest runs of one workflow, by its id or name.
+    public func runs(repo: String, workflow: String, limit: Int = 1) throws -> [WorkflowRun] {
+        var rows = try decode([WorkflowRun].self, ["run", "list", "-R", slug(repo), "--workflow", workflow, "--limit",
+                                                   "\(limit)", "--json", Self.runFields])
         for index in rows.indices { rows[index].repo = repo }
         return rows
     }
@@ -114,7 +132,7 @@ public struct GitHubCLI: Sendable {
         try run(["run", "cancel", "\(runID)", "-R", slug(repo)])
     }
 
-    static let pullFields = "number,title,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,url,createdAt,updatedAt,labels,reviewRequests,latestReviews"
+    static let pullFields = "number,title,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,url,createdAt,updatedAt,labels,reviewRequests,latestReviews,state,mergeable,comments"
 
     public func pullRequests(repo: String) throws -> [GitHubPullRequest] {
         var rows = try decode([GitHubPullRequest].self, ["pr", "list", "-R", slug(repo), "--state", "open",

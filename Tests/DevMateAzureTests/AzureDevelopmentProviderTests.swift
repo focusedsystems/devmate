@@ -230,3 +230,98 @@ import Testing
         #expect(throws: AzureCLIError.self) { try provider.rerun(run, in: repo, failedOnly: true) }
     }
 }
+
+@Suite struct AzureDevelopmentGapsTests {
+    let cli = AzureCLI(organization: "https://devops.example.com/example", executable: nil)
+    let repo = DevRepo(id: "r", name: "widget", path: "/tmp/widget", remote: "Widgets/widget", provider: .azureDevOps, kind: .repo)
+
+    @Test func pullFieldsFillFromTheList() throws {
+        let json = """
+        {"pullRequestId":7,"title":"Add widget","status":"active","mergeStatus":"conflicts","isDraft":false,
+        "createdBy":{"displayName":"Example User"},"creationDate":"2026-01-02T03:04:05Z",
+        "reviewers":[{"displayName":"Alex Doe","vote":10,"isRequired":true},{"displayName":"Sam","vote":-5},{"uniqueName":"pat@example.com","vote":0}],
+        "repository":{"id":"1","name":"widget","project":{"id":"p1"}}}
+        """
+        let pull = AzureMapping.pull(try AzureJSON.decode(AzPull.self, from: json), repo: repo, project: "Widgets", name: "widget", cli: cli)
+        #expect(pull.hasConflicts)
+        #expect(pull.state == .open)
+        #expect(pull.referencePrefix == "!" && pull.reference == "!7")
+        #expect(pull.createdAt != nil)
+        #expect(pull.reviewerDetails.map(\.vote) == [.approved, .waitingForAuthor, .noVote])
+        #expect(pull.reviewerDetails.map(\.isRequired) == [true, false, false])
+        #expect(pull.reviewers == ["Alex Doe", "Sam", "pat@example.com"])
+    }
+
+    @Test func completedAndAbandonedPullsAreMergedAndClosed() throws {
+        func state(_ status: String, draft: Bool = false) throws -> DevPullState {
+            AzureMapping.pullState(try AzureJSON.decode(AzPull.self, from: #"{"pullRequestId":1,"title":"t","status":"\#(status)","isDraft":\#(draft)}"#))
+        }
+        #expect(try state("completed") == .merged)
+        #expect(try state("abandoned") == .closed)
+        #expect(try state("active") == .open)
+        #expect(try state("active", draft: true) == .draft)
+    }
+
+    @Test func policyEvaluationsBecomeChecks() throws {
+        let json = """
+        {"value":[
+        {"status":"approved","configuration":{"isBlocking":true,"type":{"displayName":"Build"},"settings":{"displayName":"CI"}},"context":{"buildId":42}},
+        {"status":"rejected","configuration":{"isBlocking":false,"type":{"displayName":"Minimum number of reviewers"}}},
+        {"status":"running","configuration":{"isBlocking":true,"type":{"displayName":"Status"}}},
+        {"status":"notApplicable","configuration":{"type":{"displayName":"Path"}}},
+        {"status":"queued"}]}
+        """
+        let found = try AzureJSON.decode(AzPolicyEvaluations.self, from: json)
+        let checks = found.value.compactMap { AzureMapping.check($0, project: "Widgets", cli: cli) }
+        #expect(checks.map(\.name) == ["CI", "Minimum number of reviewers", "Status", "Path"])
+        #expect(checks.map(\.state) == [.success, .failure, .pending, .skipped])
+        #expect(checks.map(\.isRequired) == [true, false, true, false])
+        #expect(checks[0].detailsURL == "https://devops.example.com/example/Widgets/_build/results?buildId=42")
+        #expect(checks[1].detailsURL == nil)
+    }
+
+    @Test func completingWithTheirOwnSettingsSendsNoCompletionOptions() throws {
+        let calls = try AzureDevelopmentProvider.call(for: .merge(.pullRequestSettings, headSHA: "abc", baseRef: "main"),
+                                                      number: 7, reviewer: nil)
+        #expect(calls.count == 1)
+        #expect(calls[0].body.contains("\"status\":\"completed\""))
+        #expect(calls[0].body.contains("abc"))
+        #expect(!calls[0].body.contains("completionOptions"))
+        let squash = try AzureDevelopmentProvider.call(for: .merge(.squash, headSHA: "abc", baseRef: "main"), number: 7, reviewer: nil)
+        #expect(squash[0].body.contains("completionOptions"))
+    }
+
+    @Test func mergeMethodsIncludeTheirOwnSettings() {
+        let provider = AzureDevelopmentProvider(cli: cli)
+        #expect(provider.mergeMethods.contains(.pullRequestSettings))
+    }
+
+    @Test func commitChangesDecodeAndSkipFolders() throws {
+        let json = """
+        {"changes":[{"changeType":"add","item":{"path":"/Sources/New.swift"}},{"changeType":"edit","item":{"path":"/README.md"}},
+        {"changeType":"delete","item":{"path":"/old.txt"}},{"changeType":"rename, edit","item":{"path":"/b.txt"}},
+        {"changeType":"edit","item":{"path":"/Sources","isFolder":true}}]}
+        """
+        let found = try AzureJSON.decode(AzCommitChanges.self, from: json)
+        #expect(found.changes.count == 5)
+        #expect(AzureMapping.changeKind("add") == .added)
+        #expect(AzureMapping.changeKind("edit") == .modified)
+        #expect(AzureMapping.changeKind("delete") == .removed)
+        #expect(AzureMapping.changeKind("rename, edit") == .renamed)
+        #expect(AzureMapping.changeKind(nil) == .other)
+    }
+
+    @Test func runsCarryWhoStartedThemAndTheirCommit() throws {
+        let json = """
+        {"id":42,"buildNumber":"20260102.1","status":"completed","result":"partiallySucceeded","definition":{"id":3,"name":"ci"},
+        "sourceVersion":"abcdef","requestedFor":{"displayName":"Example User"},"startTime":"2026-01-02T03:04:05Z"}
+        """
+        let run = AzureMapping.run(try AzureJSON.decode(AzBuild.self, from: json), repo: repo, project: "Widgets", cli: cli)
+        #expect(run.triggeredBy == "Example User")
+        #expect(run.runNumber == "20260102.1")
+        #expect(run.commitSHA == "abcdef")
+        #expect(run.definitionID == 3)
+        #expect(run.isPartial && run.isFailing)
+        #expect(run.state == .needsAction)
+    }
+}

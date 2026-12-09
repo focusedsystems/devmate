@@ -66,7 +66,7 @@ private final class LinkProvider: DevelopmentProvider, @unchecked Sendable {
         case .commit:
             return .commit(DevCommit(repoID: repo.id, repo: repo.name, sha: address.item, message: "Linked", author: nil,
                                      date: nil, url: "https://example.com/c"))
-        case .run:
+        case .run, .pipeline:
             return .run(DevPipelineRun(repoID: repo.id, repo: repo.name, runID: Int(address.item) ?? 0, title: "Linked",
                                        pipeline: "CI", branch: nil, event: nil, state: .succeeded, isFinished: true,
                                        detail: "", startedAt: nil, updatedAt: nil, url: "https://example.com/r"))

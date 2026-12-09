@@ -57,6 +57,26 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         case .run:
             guard let id = Int(address.item) else { throw GitHubCLIError("\(address.item) is not a run id.") }
             return .run(Self.run(try gh.workflowRun(repo: name, id: id), repo: repo))
+        case .pipeline:
+            guard let run = try latestRun(definition: address.item, in: repo) else {
+                throw GitHubCLIError("\(address.title) has no runs.")
+            }
+            return .run(run)
+        }
+    }
+
+    public func latestRun(definition: String, in repo: DevRepo) throws -> DevPipelineRun? {
+        let (gh, name) = client(repo)
+        return try gh.runs(repo: name, workflow: definition, limit: 1).first.map { Self.run($0, repo: repo) }
+    }
+
+    public func commits(in repo: DevRepo, since date: Date?) throws -> [DevCommit] {
+        guard let date else { return try commits(in: repo) }
+        let (gh, name) = client(repo)
+        let branch = try? gh.defaultBranch(repo: name)
+        return try gh.commits(repo: name, since: date, limit: 100).map {
+            DevCommit(repoID: repo.id, repo: repo.name, sha: $0.sha, message: $0.message, author: $0.authorName ?? $0.authorLogin,
+                      date: $0.date, url: $0.url, branch: branch)
         }
     }
 
@@ -80,7 +100,9 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
                        state: DevPipelineRun.State(rawValue: run.state.rawValue) ?? .skipped,
                        isFinished: run.isFinished,
                        detail: [run.status, run.conclusion].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "),
-                       startedAt: run.startedAt ?? run.createdAt, updatedAt: run.updatedAt, url: run.url)
+                       startedAt: run.startedAt ?? run.createdAt, updatedAt: run.updatedAt, url: run.url,
+                       runNumber: run.number.map(String.init), commitSHA: run.headSha,
+                       definitionID: run.workflowDatabaseId)
     }
 
     /// An item is acted on only in the repository it was read from.
@@ -139,7 +161,42 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
                               checks: DevChecks(passed: checks.passed, failed: checks.failed, pending: checks.pending,
                                                 skipped: checks.skipped),
                               review: review, updatedAt: pull.updatedAt, url: pull.url,
-                              reviewers: pull.reviewerLogins)
+                              reviewerDetails: pull.reviewers, createdAt: pull.createdAt, state: pull.devState,
+                              hasConflicts: (pull.mergeable ?? "").uppercased() == "CONFLICTING",
+                              commentCount: pull.comments?.count ?? 0,
+                              recentComments: recentComments(pull.comments ?? []))
+    }
+
+    /// The newest few comments, newest first.
+    static func recentComments(_ comments: [GitHubComment], limit: Int = 5) -> [DevRecentComment] {
+        comments.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }.prefix(limit).map {
+            DevRecentComment(id: $0.id, author: $0.author?.login ?? "Unknown", body: $0.body, date: $0.createdAt,
+                             url: $0.url)
+        }
+    }
+
+    /// One check as the checks list shows it.
+    static func check(_ entry: CheckRollupEntry) -> DevPullCheck {
+        let state: DevPullCheck.State
+        if let value = entry.state?.uppercased() {
+            switch value {
+            case "SUCCESS": state = .success
+            case "FAILURE", "ERROR": state = .failure
+            default: state = .pending
+            }
+        } else if (entry.status ?? "").uppercased() != "COMPLETED" {
+            state = .pending
+        } else {
+            switch (entry.conclusion ?? "").uppercased() {
+            case "SUCCESS": state = .success
+            case "FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE": state = .failure
+            case "SKIPPED": state = .skipped
+            case "NEUTRAL", "STALE": state = .neutral
+            default: state = .pending
+            }
+        }
+        return DevPullCheck(name: entry.title, state: state, isRequired: false,
+                            detailsURL: entry.detailsUrl ?? entry.targetUrl)
     }
 
     struct PullView: Decodable {
@@ -168,6 +225,7 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         var headRefOid: String
         var commits: [Commit]?
         var comments: [Comment]?
+        var statusCheckRollup: [CheckRollupEntry]?
     }
 
     static func detail(_ view: PullView, diff: String?, baseRef: String, baseSHA: String, repo: DevRepo,
@@ -184,9 +242,11 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
                            url: $0.url)
         }
         let text = diff ?? ""
-        return DevPullDetail(body: view.body ?? "", headSHA: view.headRefOid, baseRef: baseRef, baseSHA: baseSHA,
-                             commits: commits, comments: comments,
-                             diff: String(text.prefix(textLimit)), truncated: diff == nil || text.count > textLimit)
+        var detail = DevPullDetail(body: view.body ?? "", headSHA: view.headRefOid, baseRef: baseRef, baseSHA: baseSHA,
+                                   commits: commits, comments: comments,
+                                   diff: String(text.prefix(textLimit)), truncated: diff == nil || text.count > textLimit)
+        detail.checks = (view.statusCheckRollup ?? []).map(check)
+        return detail
     }
 
     public func detail(of pull: DevPullRequest, in repo: DevRepo) throws -> DevPullDetail {
@@ -197,7 +257,7 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         for _ in 0..<Self.detailAttempts {
             let state = try Self.currentState(gh: gh, name: name, number: pull.number)
             let output = try gh.run(["pr", "view", "\(pull.number)", "-R", gh.slug(name), "--json",
-                                     "body,headRefOid,commits,comments"])
+                                     "body,headRefOid,commits,comments,statusCheckRollup"])
             let view: PullView
             do {
                 view = try GitHubJSON.decoder.decode(PullView.self, from: Data(output.utf8))
@@ -292,7 +352,7 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         case .merge(let method, let head, _):
             let flag = switch method {
             case .squash: "--squash"
-            case .merge: "--merge"
+            case .merge, .pullRequestSettings: "--merge"
             case .rebase: "--rebase"
             }
             return ["pr", "merge"] + target + [flag, "--match-head-commit", head]
@@ -301,6 +361,9 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
 
     public func perform(_ action: DevPullAction, on pull: DevPullRequest, in repo: DevRepo) throws {
         try require(pull.repoID, in: repo)
+        if case .merge(.pullRequestSettings, _, _) = action {
+            throw GitHubCLIError("GitHub has no settings on a pull request to merge with. Pick a merge method.")
+        }
         let (gh, name) = client(repo)
         switch action {
         case .approve(let head, let baseRef), .requestChanges(_, let head, let baseRef), .merge(_, let head, let baseRef):
