@@ -37,6 +37,9 @@ public struct ProjectsConfiguration: Sendable {
     public var branchPrefix = ""
     /// Asks before closing an item.
     public var confirmsClose = false
+    /// The ways a provider board can be grouped, in menu order. With one, or
+    /// only Columns, the Group By choice is hidden.
+    public var boardGroupings: [BoardGrouping] = [.columns]
 
     public init(containers: [String], defaultContainer: String? = nil, defaultsPrefix: String = "projects.",
                 cache: DiskCache? = nil, lanePolicy: LanePromptPolicy? = nil, rollupType: String? = nil,
@@ -68,6 +71,7 @@ public struct BoardMoveFailure: Equatable, Identifiable, Sendable {
 enum BoardMoveIntent: Equatable, Sendable {
     case card(boardID: String, cardID: String, columnID: String)
     case grouped(grouping: IssueGrouping, itemID: String, from: String?, to: String?)
+    case fields(itemID: String, change: WorkItemChange, destination: String)
 }
 
 /// A place a card can go, for the "Move to" menu.
@@ -227,6 +231,8 @@ public final class ProjectsModel: ObservableObject {
     /// Item changes waiting on the provider, by item id.
     @Published var pendingItems: [String: WorkItem] = [:]
     @Published public var moveFailure: BoardMoveFailure?
+    /// The grouping chosen for each board, by board id.
+    @Published var boardGroupChoices: [String: String] = [:]
 
     @Published public internal(set) var queries: [WorkQuerySummary] = []
     /// The query last chosen. Every query runs; this one's results are
@@ -902,7 +908,7 @@ public final class ProjectsModel: ObservableObject {
     // MARK: Moving cards
 
     var dragBoardKey: String {
-        if let boardID { return "board:" + boardID }
+        if let boardID { return "board:" + boardID + (groupsBoardByField ? ":" + boardGrouping.id : "") }
         return "group:" + grouping.rawValue
     }
 
@@ -913,6 +919,7 @@ public final class ProjectsModel: ObservableObject {
     /// as naming a card on the open board.
     func canDrop(_ drag: WorkCardDrag, onColumn columnID: String) -> Bool {
         guard drag.boardKey == dragBoardKey, !isPending(cardID: drag.cardID) else { return false }
+        if groupsBoardByField { return canDropOnLane(drag, laneID: columnID) }
         if let board = displayedBoard {
             guard let card = board.cards.first(where: { $0.id == drag.cardID }),
                   let column = board.columns.first(where: { $0.id == columnID }) else { return false }
@@ -930,6 +937,7 @@ public final class ProjectsModel: ObservableObject {
     @discardableResult
     func drop(_ drag: WorkCardDrag, onColumn columnID: String) -> Bool {
         guard canDrop(drag, onColumn: columnID) else { return false }
+        if groupsBoardByField { return dropOnLane(drag, laneID: columnID) }
         if let boardID {
             moveCard(drag.cardID, on: boardID, to: columnID)
             return true
@@ -1004,6 +1012,8 @@ public final class ProjectsModel: ObservableObject {
             moveCard(cardID, on: boardID, to: columnID)
         case .grouped(let grouping, let itemID, let from, let to):
             moveItem(itemID, grouping: grouping, from: from, to: to)
+        case .fields(let itemID, let change, let destination):
+            applyBoardChange(itemID: itemID, change: change, destination: destination)
         }
     }
 
@@ -1013,6 +1023,7 @@ public final class ProjectsModel: ObservableObject {
     /// menu bar and for anyone not using a pointer.
     public var moveTargetsForSelection: [BoardMoveTarget] {
         guard mode == .board, let id = selectedItemID else { return [] }
+        if groupsBoardByField { return laneMoveTargets(forItemID: id) }
         if let board = displayedBoard {
             guard let card = board.cards.first(where: { $0.itemID == id }) else { return [] }
             return moveTargets(forCard: card, on: board)
@@ -1023,6 +1034,10 @@ public final class ProjectsModel: ObservableObject {
 
     public func moveSelection(to targetID: String) {
         guard mode == .board, let id = selectedItemID else { return }
+        if groupsBoardByField {
+            if let card = displayedBoard?.cards.first(where: { $0.itemID == id }) { moveCardToLane(card, laneID: targetID) }
+            return
+        }
         if let board = displayedBoard {
             if let card = board.cards.first(where: { $0.itemID == id }) { moveCard(card.id, on: board.id, to: targetID) }
             return
@@ -1057,7 +1072,9 @@ public final class ProjectsModel: ObservableObject {
     /// Selection left, right, up or down across the board's columns.
     func moveBoardSelection(_ direction: MoveCommandDirection) {
         let columns: [[String]]
-        if let board = displayedBoard {
+        if groupsBoardByField {
+            columns = boardLanes().map { $0.cards.compactMap(\.itemID) }
+        } else if let board = displayedBoard {
             let visibleIDs = Set(visible.map(\.id))
             columns = board.columns.map { column in
                 board.cards(in: column.id).compactMap { $0.itemID }.filter(visibleIDs.contains)

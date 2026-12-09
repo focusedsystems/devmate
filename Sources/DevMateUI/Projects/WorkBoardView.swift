@@ -13,8 +13,14 @@ struct WorkBoardView: View {
             HStack(alignment: .top, spacing: 12) {
                 if let id = model.boardID {
                     if let board = model.displayedBoard, board.id == id {
-                        ForEach(board.columns) { column in
-                            providerColumn(column, board: board)
+                        if model.groupsBoardByField {
+                            ForEach(model.boardLanes()) { lane in
+                                laneColumn(lane)
+                            }
+                        } else {
+                            ForEach(board.columns) { column in
+                                providerColumn(column, board: board)
+                            }
                         }
                     } else {
                         ProgressView("Reading the board…").padding(40)
@@ -36,12 +42,7 @@ struct WorkBoardView: View {
     }
 
     private func providerColumn(_ column: WorkBoardColumn, board: WorkBoard) -> some View {
-        let cards = board.cards(in: column.id).filter { card in
-            guard let id = card.itemID, let item = model.displayedItems.first(where: { $0.id == id }) else {
-                return model.query.container == nil || card.container == model.query.container
-            }
-            return model.query.matches(item)
-        }
+        let cards = board.cards(in: column.id).filter(model.boardCardIsVisible)
         let sections = Array(Set(cards.compactMap(\.section))).sorted()
         return BoardColumnView(model: model, title: column.name, count: cards.count, columnID: column.id,
                                acceptsDrops: column.acceptsDrops, kind: column.kind) {
@@ -53,6 +54,28 @@ struct WorkBoardView: View {
                             .padding(.top, 4)
                     }
                     ForEach(group) { card in cardView(card, column: column, board: board) }
+                }
+            }
+        }
+    }
+
+    /// A lane of the board grouped by a field. Dropping a card on it sets that
+    /// field on the card's item.
+    private func laneColumn(_ lane: BoardLane) -> some View {
+        BoardColumnView(model: model, title: lane.name, count: lane.cards.count, columnID: lane.id,
+                        acceptsDrops: model.boardGrouping.canMove(features: model.features)) {
+            ForEach(lane.cards) { card in
+                if let item = model.boardItem(for: card) {
+                    let drag = WorkCardDrag(boardKey: model.dragBoardKey, cardID: card.id, columnKey: lane.key,
+                                            title: card.title, url: card.url, agentText: model.agentContext(item).text)
+                    ItemCard(model: model, item: item, cardID: item.id, drag: drag,
+                             targets: model.laneMoveTargets(forItemID: item.id)) { target in
+                        model.moveCardToLane(card, laneID: target.id)
+                    }
+                } else {
+                    let drag = WorkCardDrag(boardKey: model.dragBoardKey, cardID: card.id, columnKey: lane.key,
+                                            title: card.title, url: card.url)
+                    PlainCard(model: model, card: card, drag: drag, targets: []) { _ in }
                 }
             }
         }
