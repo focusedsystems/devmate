@@ -35,7 +35,7 @@ public struct ProjectsCompactView: View {
             }
         }
         .onAppear { model.load() }
-        .workLightbox(model: model)
+        .modifier(WorkLightboxHost(model: model))
     }
 }
 

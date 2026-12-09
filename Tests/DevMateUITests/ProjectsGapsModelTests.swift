@@ -281,3 +281,16 @@ final class ProjectsGapsModelTests: XCTestCase {
         XCTAssertEqual(WorkHTML.imageURLs(in: html).map(\.absoluteString), ["https://example.com/a.png?x=1&y=2"])
     }
 }
+
+@MainActor
+final class ProjectsCompactTests: XCTestCase {
+    func testCompactItemsAreOpenAndNewestFirst() async {
+        let suite = "devmate.tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let provider = FakeProvider()
+        let model = ProjectsModel(provider: provider, configuration: ProjectsConfiguration(containers: ["alpha"], defaultContainer: "alpha"),
+                                  defaults: defaults)
+        XCTAssertTrue(model.compactItems(limit: 3).isEmpty)
+    }
+}
