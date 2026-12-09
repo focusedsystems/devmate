@@ -370,6 +370,8 @@ public final class DevelopmentModel: ObservableObject {
         self.slots = slots
         self.defaults = defaults
         self.home = home
+        var repoSlots = repoSlots
+        if repoSlots.sendToAgent == nil { repoSlots.sendToAgent = slots.sendToAgent }
         repos = RepoWorkspaceModel(source: source, protectedBranches: protectedBranches, slots: repoSlots,
                                    preferredOrder: repoOrder, defaults: defaults)
         repos.worktrees.mergedHeads = { repo, base in
@@ -1237,6 +1239,66 @@ public final class DevelopmentModel: ObservableObject {
     func copyLog(of run: DevPipelineRun) {
         Task {
             do { DevWeb.copy(RunReport.copy(run, log: try await log(of: run))) } catch { actionError = error.localizedDescription }
+        }
+    }
+
+    /// The files a commit changed, for a host that cannot give its diff, with
+    /// any withheld path taken out and counted. Nil when the host cannot list
+    /// them either.
+    func changedFiles(of commit: DevCommit) async -> (files: [DevCommitChange], withheldFiles: Int)? {
+        guard let repo = try? resolve(commit.repoID) else { return nil }
+        let provider = provider(for: repo)
+        guard let all = try? await Self.offMainThrowing({ try provider.commitChanges(of: commit, in: repo) }) else { return nil }
+        return Self.withholding(all, withheld: repos.slots.withheld)
+    }
+
+    /// The changes whose paths this app may show, and how many it took out.
+    nonisolated static func withholding(_ changes: [DevCommitChange], withheld: WithheldPaths)
+        -> (files: [DevCommitChange], withheldFiles: Int) {
+        let shown = changes.filter { !withheld.withholds($0.path) }
+        return (shown, changes.count - shown.count)
+    }
+
+    /// Each stage's whole log, jobs in order, for the stages that failed or
+    /// for every stage. Empty when the host cannot show a run's stages.
+    func stageLogs(of run: DevPipelineRun, failedOnly: Bool) async throws -> [RunStageLog] {
+        guard let detail = runDetailProvider(for: run) else { return [] }
+        let timeline = try await detail.timeline()
+        let stages = failedOnly ? RunReport.failedStages(timeline) : timeline.stages
+        var out: [RunStageLog] = []
+        for stage in stages {
+            var parts: [String] = []
+            for job in stage.jobs { parts.append(try await detail.log(job: job, step: nil)) }
+            out.append(RunStageLog(stage: stage, text: parts.joined(separator: "\n")))
+        }
+        return out
+    }
+
+    /// Copies the failed stages, or every stage, each under its header line.
+    func copyStages(of run: DevPipelineRun, failedOnly: Bool) {
+        Task {
+            do {
+                let stages = try await stageLogs(of: run, failedOnly: failedOnly)
+                if stages.isEmpty {
+                    actionError = failedOnly ? "No stage of this run failed." : "This host cannot show this run's stages."
+                } else {
+                    DevWeb.copy(RunReport.copy(run, stages: stages))
+                }
+            } catch { actionError = error.localizedDescription }
+        }
+    }
+
+    /// Hands the failed stages to the app's agent, with the whole text in a
+    /// private temporary file.
+    func sendStagesToAgent(_ run: DevPipelineRun) {
+        guard let send = slots.sendRunToAgent else { return }
+        Task {
+            do {
+                let stages = try await stageLogs(of: run, failedOnly: true)
+                guard !stages.isEmpty else { sendToAgent(run); return }
+                let file = RunReport.writeFullLog(RunReport.copy(run, stages: stages), runID: run.runID)
+                send(run, RunReport.prompt(run, stages: stages, fullLog: file))
+            } catch { actionError = error.localizedDescription }
         }
     }
 

@@ -165,6 +165,8 @@ struct DevCommitDetailView: View {
     @State private var unavailable = false
     @State private var problem: String?
     @State private var copied = false
+    @State private var changedFiles: [DevCommitChange]?
+    @State private var withheldChangedFiles = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -268,9 +270,35 @@ struct DevCommitDetailView: View {
                 Button("Open in Browser") { DevWeb.open(commit.url) }
             }
         } else if unavailable {
-            Label("The changes could not be read here. Open the commit in the browser to see them.",
-                  systemImage: "exclamationmark.triangle")
-                .appFont(.caption).foregroundStyle(.orange)
+            if let changedFiles, !changedFiles.isEmpty || withheldChangedFiles > 0 {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text("Changed Files").appFont(.headline)
+                        Text("\(changedFiles.count)").appFont(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    ForEach(changedFiles) { change in
+                        HStack(spacing: 6) {
+                            Image(systemName: Self.symbol(change.kind)).foregroundStyle(Self.color(change.kind)).frame(width: 16)
+                            Text(change.path).appFont(.callout, design: .monospaced).textSelection(.enabled)
+                                .lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            Text(change.kind.rawValue.capitalized).appFont(.caption).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                    if withheldChangedFiles > 0 {
+                        Label("\(withheldChangedFiles) \(withheldChangedFiles == 1 ? "file" : "files") withheld by this app.",
+                              systemImage: "eye.slash")
+                            .appFont(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("The line changes are not available here. Open the commit in the browser to see them.")
+                        .appFont(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Label("The changes could not be read here. Open the commit in the browser to see them.",
+                      systemImage: "exclamationmark.triangle")
+                    .appFont(.caption).foregroundStyle(.orange)
+            }
         } else if isWithheld {
             Label("This app withholds some paths and could not read every file name in this diff, so none of it is shown.",
                   systemImage: "eye.slash")
@@ -311,11 +339,36 @@ struct DevCommitDetailView: View {
         }
     }
 
+    static func symbol(_ kind: DevCommitChange.Kind) -> String {
+        switch kind {
+        case .added: "plus.circle.fill"
+        case .removed: "minus.circle.fill"
+        case .renamed: "arrow.right.circle.fill"
+        case .modified, .other: "pencil.circle.fill"
+        }
+    }
+
+    static func color(_ kind: DevCommitChange.Kind) -> Color {
+        switch kind {
+        case .added: .green
+        case .removed: .red
+        case .renamed: .blue
+        case .modified, .other: .orange
+        }
+    }
+
+    private func loadChangedFiles() async {
+        let read = await model.changedFiles(of: commit)
+        changedFiles = read?.files
+        withheldChangedFiles = read?.withheldFiles ?? 0
+    }
+
     private func load() async {
         problem = nil
         do {
             guard let read = try await model.diff(of: commit) else {
                 unavailable = true
+                await loadChangedFiles()
                 return
             }
             withheldFiles = read.withheldFiles
@@ -324,6 +377,7 @@ struct DevCommitDetailView: View {
             patch = read.isWithheld ? DiffPatch() : await DevelopmentModel.offMain { DiffParser.parse(text) }
         } catch is CommitDiffUnsupported {
             unavailable = true
+            await loadChangedFiles()
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }

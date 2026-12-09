@@ -32,6 +32,12 @@ struct DevPipelinesView: View {
                 }
             }
         }
+        .sheet(isPresented: Binding(get: { model.reviewingApprovalRun != nil },
+                                    set: { if !$0 { model.reviewingApprovalRun = nil } })) {
+            if let run = model.runs.value.first(where: { $0.id == model.reviewingApprovalRun }) {
+                DevApprovalReviewSheet(model: model, run: run)
+            }
+        }
         .confirmationDialog("Cancel this run?", isPresented: cancelPresented, titleVisibility: .visible,
                             presenting: model.pendingCancel) { _ in
             Button("Cancel Run", role: .destructive) { model.confirmCancel() }
@@ -186,8 +192,16 @@ struct DevRunMenuItems: View {
             .disabled(run.isFinished || model.isBusy(run))
         Divider()
         Button("Copy Log") { model.copyLog(of: run) }
+        Button("Copy Failed Stages") { model.copyStages(of: run, failedOnly: true) }
+            .disabled(!run.isFinished)
+        Button("Copy All Stages") { model.copyStages(of: run, failedOnly: false) }
+        if model.isAwaitingApproval(run) {
+            Button("Review Approval…") { model.reviewingApprovalRun = run.id }
+        }
         if model.slots.sendRunToAgent != nil {
             Button("Send Report to Agent") { model.sendToAgent(run) }
+            Button("Send Failed Stages to Agent") { model.sendStagesToAgent(run) }
+                .disabled(!run.isFinished)
         }
         Button("Copy Link") { DevWeb.copy(run.url) }
         DevAgentMenuItems(model.agentContext(run), send: model.slots.sendToAgent)
@@ -251,6 +265,12 @@ struct DevRunDetailPane: View {
             }
             Spacer(minLength: 4)
             if model.isBusy(run) { ProgressView().controlSize(.small) }
+            if model.isAwaitingApproval(run) {
+                DevVerbButton(title: "Review Approval", systemImage: "hand.raised", tint: .orange) {
+                    model.reviewingApprovalRun = run.id
+                }
+                .help("Approve or reject the approval holding this run")
+            }
             if run.isFinished {
                 DevVerbButton(title: "Rerun", systemImage: "arrow.clockwise", tint: .green) {
                     model.rerun(run, failedOnly: false)
@@ -391,4 +411,44 @@ private struct DevRunLogPane<Header: View>: View {
 private struct NoRunDetail: RunDetailProvider {
     func timeline() async throws -> RunTimeline { RunTimeline() }
     func log(job: RunJob, step: RunStep?) async throws -> String { "" }
+}
+
+/// The approvals holding one run, answered one at a time with the same card
+/// the run view shows, and how many other runs wait after this one.
+struct DevApprovalReviewSheet: View {
+    @ObservedObject var model: DevelopmentModel
+    let run: DevPipelineRun
+
+    private var approvals: [RunApproval] { model.approvals(for: run) }
+    private var others: Int { model.approvalRunCount - (model.isAwaitingApproval(run) ? 1 : 0) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("\(run.pipeline) \(run.title)").appFont(.headline).lineLimit(2)
+                Spacer()
+                Button("Done") { model.reviewingApprovalRun = nil }.keyboardShortcut(.cancelAction)
+            }
+            if let approval = approvals.first {
+                RunApprovalCard(approval: approval, runName: "\(run.pipeline) \(run.title)") { approve, comment in
+                    try await model.respond(to: approval, for: run, approve: approve, comment: comment)
+                }
+                .id(approval.id)
+                if approvals.count > 1 {
+                    Text("\(approvals.count - 1) more approval\(approvals.count == 2 ? "" : "s") on this run after this one")
+                        .appFont(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                ContentUnavailableView("Nothing Is Waiting", systemImage: "checkmark.circle",
+                                       description: Text("This run has no approval waiting."))
+            }
+            if others > 0 {
+                Text("\(others) more run\(others == 1 ? "" : "s") waiting after this one")
+                    .appFont(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(width: 520)
+        .frame(minHeight: 240)
+    }
 }

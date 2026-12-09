@@ -60,7 +60,7 @@ public struct DevelopmentView: View {
                         PaneSegmentPicker(selection: $model.segment, segments: model.segments)
                     }
                 } actions: {
-                    if model.segment == .repos { DevelopmentGraphsButton() }
+                    DevelopmentGraphsButton()
                     DevInboxButton(model: model)
                     model.slots.toolbar()
                 }
@@ -70,7 +70,10 @@ public struct DevelopmentView: View {
     }
 
     private var pane: some View {
-        content
+        VStack(spacing: 0) {
+            DevelopmentWidgetsStrip(model: model)
+            content
+        }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) { LinkedItemBanner(model: model) }
             .actionErrorBanner($model.actionError)
@@ -124,7 +127,7 @@ public struct DevelopmentView: View {
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            if model.segment == .repos { DevelopmentGraphsButton() }
+            DevelopmentGraphsButton()
             DevInboxButton(model: model)
             model.slots.toolbar()
         }
@@ -315,12 +318,28 @@ struct DevLogTextView: NSViewRepresentable {
 struct DevSkillsView: View {
     @ObservedObject var model: DevelopmentModel
     @AppStorage("devmate.development.skillsFraction") private var fraction = 0.42
+    @State private var kind: SkillCatalog.Kind?
+
+    /// The skills, hooks and standards shown, narrowed by the kind chips.
+    private var shown: [SkillCatalog.Skill] { model.visibleSkills.filter { kind == nil || $0.kind == kind } }
 
     var body: some View {
         DetailSplitView(fraction: $fraction, showsDetail: model.skill != nil, minLeading: 320, minTrailing: 320) {
             VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    DevFilterChip(title: "All", count: model.visibleSkills.count, isOn: kind == nil) { kind = nil }
+                    ForEach(SkillCatalog.Kind.allCases, id: \.self) { each in
+                        let count = model.visibleSkills.filter { $0.kind == each }.count
+                        if count > 0 || kind == each {
+                            DevFilterChip(title: each.rawValue, count: count, isOn: kind == each) { kind = kind == each ? nil : each }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
                 HStack(spacing: 6) {
-                    Text("\(model.visibleSkills.count) skills").monospacedDigit()
+                    Text("\(shown.count) items").monospacedDigit()
                     Spacer(minLength: 0)
                     DevCheckedLabel(loadedAt: model.skills.loadedAt, isLoading: model.skills.isLoading)
                 }
@@ -340,7 +359,7 @@ struct DevSkillsView: View {
     private var groups: [(source: String, skills: [SkillCatalog.Skill])] {
         var order: [String] = []
         var found: [String: [SkillCatalog.Skill]] = [:]
-        for skill in model.visibleSkills {
+        for skill in shown {
             if found[skill.source] == nil { order.append(skill.source) }
             found[skill.source, default: []].append(skill)
         }
@@ -352,13 +371,20 @@ struct DevSkillsView: View {
     }
 
     private var list: some View {
-        let rows = model.visibleSkills
+        let rows = shown
         return List(selection: $model.selectedSkill) {
             ForEach(groups, id: \.source) { group in
                 Section {
                     ForEach(group.skills) { skill in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(skill.name).appFont(.body, weight: .medium)
+                            HStack(spacing: 6) {
+                                Image(systemName: skill.kind.symbol).foregroundStyle(.secondary).frame(width: 14)
+                                Text(skill.name).appFont(.body, weight: .medium)
+                                if !skill.files.isEmpty {
+                                    Text("\(skill.files.count) \(skill.files.count == 1 ? "file" : "files")")
+                                        .appFont(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             if !skill.description.isEmpty {
                                 Text(skill.description).appFont(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }
@@ -376,11 +402,11 @@ struct DevSkillsView: View {
         .listStyle(.inset)
         .contextMenu(forSelectionType: SkillCatalog.Skill.ID.self) { ids in
             if let skill = rows.first(where: { ids.contains($0.id) }) {
-                Button("Open SKILL.md") { GitFilesPanel.openInTextEditor(skill.file) }
+                Button(skill.kind == .skill ? "Open SKILL.md" : "Open") { GitFilesPanel.openInTextEditor(skill.file) }
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([skill.file]) }
                 Divider()
                 Button("Copy Path") { DevWeb.copy(skill.file.path) }
-                Button("Copy Command (/\(skill.name))") { DevWeb.copy("/" + skill.name) }
+                if skill.kind == .skill { Button("Copy Command (/\(skill.name))") { DevWeb.copy("/" + skill.name) } }
             }
         } primaryAction: { ids in
             if let skill = rows.first(where: { ids.contains($0.id) }) { GitFilesPanel.openInTextEditor(skill.file) }
@@ -410,7 +436,7 @@ private struct DevSkillDetail: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(skill.name).appFont(.title3, weight: .semibold)
-                    Text(skill.source == SkillCatalog.userSource ? "Skill · this Mac" : "Skill · \(skill.source)")
+                    Text("\(skill.kind.singular) · " + (skill.source == SkillCatalog.userSource ? "this Mac" : skill.source))
                         .appFont(.caption, weight: .medium)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -426,22 +452,62 @@ private struct DevSkillDetail: View {
                 if !skill.description.isEmpty {
                     Text(skill.description).appFont(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                HStack(spacing: 6) {
-                    Image(systemName: "terminal").foregroundStyle(.secondary)
-                    Text("In an agent session: /\(skill.name)").appFont(.callout, design: .monospaced).textSelection(.enabled)
+                if skill.kind == .skill {
+                    HStack(spacing: 6) {
+                        Image(systemName: "terminal").foregroundStyle(.secondary)
+                        Text("In an agent session: /\(skill.name)").appFont(.callout, design: .monospaced).textSelection(.enabled)
+                    }
+                }
+                if !skill.files.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Files").appFont(.headline)
+                        ForEach(skill.files, id: \.self) { name in
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc").foregroundStyle(.secondary)
+                                Text(name).appFont(.callout, design: .monospaced).textSelection(.enabled)
+                                Spacer(minLength: 4)
+                                Button("Show in Finder") {
+                                    NSWorkspace.shared.activateFileViewerSelecting(
+                                        [skill.file.deletingLastPathComponent().appendingPathComponent(name)])
+                                }
+                                .buttonStyle(.borderless)
+                                .appFont(.caption)
+                            }
+                        }
+                    }
                 }
                 Divider()
-                DevMarkdown(content: text, provider: provider, emptyText: "SKILL.md is empty.")
-                    .frame(maxWidth: 900, alignment: .leading)
+                if skill.kind == .hook {
+                    Text(text.isEmpty ? "The hook is empty." : text)
+                        .appFont(.callout, design: .monospaced)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    DevMarkdown(content: text, provider: provider,
+                                emptyText: skill.kind == .skill ? "SKILL.md is empty." : "The file is empty.")
+                        .frame(maxWidth: 900, alignment: .leading)
+                }
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: skill.id) {
             let file = skill.file
+            let isSkill = skill.kind == .skill
             text = await DevelopmentModel.offMain {
-                SkillCatalog.body(of: (try? String(contentsOf: file, encoding: .utf8)) ?? "")
+                let raw = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+                return isSkill ? SkillCatalog.body(of: raw) : raw
             }
+        }
+    }
+}
+
+extension SkillCatalog.Kind {
+    var symbol: String {
+        switch self {
+        case .skill: "wand.and.stars"
+        case .hook: "link"
+        case .standard: "checklist"
         }
     }
 }
