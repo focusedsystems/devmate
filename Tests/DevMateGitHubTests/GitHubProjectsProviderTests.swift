@@ -74,4 +74,14 @@ final class GitHubProjectsProviderTests: XCTestCase {
         XCTAssertEqual(GitHubProjectsProvider.closeReason(provider.closeReasons[1]), .notPlanned)
         XCTAssertEqual(GitHubProjectsProvider.closeReason(nil), .completed)
     }
+
+    func testAnIssueLinkNamesItsItem() {
+        XCTAssertEqual(provider.itemReference(for: URL(string: "https://github.com/example/widgets/issues/7")!),
+                       WorkItemReference(container: "widgets", number: 7))
+        XCTAssertEqual(provider.itemReference(for: URL(string: "https://github.com/Example/widgets/issues/7#issuecomment-1")!)?.number, 7)
+        let otherOwner = GitHubProjectsProvider(gh: GitHubCLI(owner: "focusedsystems", executable: nil))
+        XCTAssertNil(otherOwner.itemReference(for: URL(string: "https://github.com/example/widgets/issues/7")!))
+        XCTAssertNil(provider.itemReference(for: URL(string: "https://github.com/example/widgets/pull/7")!))
+        XCTAssertNil(provider.itemReference(for: URL(string: "https://example.com/example/widgets/issues/7")!))
+    }
 }

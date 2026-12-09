@@ -66,17 +66,31 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         }
         let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
         if !needle.isEmpty {
-            let number = needle.hasPrefix("#") ? String(needle.dropFirst()) : needle
             let haystack = [item.title, item.container, item.author?.id ?? "",
                             item.tags.map(\.name).joined(separator: " "),
                             item.people.map(\.id).joined(separator: " "),
-                            item.plan?.title ?? ""].joined(separator: " ").lowercased()
-            if !haystack.contains(needle) && "\(item.number)" != number { return false }
+                            item.people.compactMap(\.name).joined(separator: " "),
+                            item.plan?.title ?? "", item.stateName, item.kind ?? ""].joined(separator: " ").lowercased()
+            if let number = Self.number(in: needle) {
+                if item.number != number && !haystack.contains(needle) { return false }
+            } else if !haystack.contains(needle) {
+                return false
+            }
         }
         return true
     }
 
     public func apply(_ items: [WorkItem]) -> [WorkItem] { items.filter(matches) }
+
+    /// The number a search names: `123`, `#123`, or a provider's own prefix
+    /// such as `XY#123`.
+    public static func number(in search: String) -> Int? {
+        let text = search.trimmingCharacters(in: .whitespaces)
+        let digits = text.lastIndex(of: "#").map { String(text[text.index(after: $0)...]) } ?? text
+        guard !digits.isEmpty, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else { return nil }
+        if let hash = text.lastIndex(of: "#"), !text[..<hash].allSatisfy(\.isLetter) { return nil }
+        return Int(digits)
+    }
 }
 
 /// One column of a grouped board. `key` is nil for the "None" column, so a tag

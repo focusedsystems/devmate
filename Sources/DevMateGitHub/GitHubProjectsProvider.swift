@@ -81,6 +81,19 @@ public struct GitHubProjectsProvider: ProjectsProvider {
         return Self.issueNumber(fromAddress: address)
     }
 
+    /// `https://github.com/<owner>/<repo>/issues/<number>`, for this owner.
+    public func itemReference(for url: URL) -> WorkItemReference? {
+        Self.itemReference(for: url, owner: gh.owner)
+    }
+
+    static func itemReference(for url: URL, owner: String) -> WorkItemReference? {
+        guard url.scheme?.lowercased() == "https", url.host?.lowercased() == "github.com" else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count >= 4, parts[0].lowercased() == owner.lowercased(), parts[2] == "issues",
+              let number = Int(parts[3]) else { return nil }
+        return WorkItemReference(container: parts[1], number: number)
+    }
+
     static func issueNumber(fromAddress address: String) -> Int? {
         address.split(separator: "/").last.flatMap { Int($0) }
     }

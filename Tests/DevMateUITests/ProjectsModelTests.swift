@@ -90,8 +90,20 @@ final class FakeProvider: ProjectsProvider, @unchecked Sendable {
         self.board = self.board?.moving(card.id, to: column.id)
     }
 
-    func savedQueries() async throws -> [WorkQuerySummary] { [WorkQuerySummary(id: "q1", title: "Active")] }
+    var queryList = [WorkQuerySummary(id: "q1", title: "Active")]
+    var treeResults: [String: WorkQueryResult] = [:]
+    func savedQueries() async throws -> [WorkQuerySummary] { queryList }
     func run(_ query: WorkQuerySummary) async throws -> [WorkItem] { Array(rows.prefix(1)) }
+
+    func results(of query: WorkQuerySummary) async throws -> WorkQueryResult {
+        if let tree = treeResults[query.id] { return tree }
+        return WorkQueryResult(items: try await run(query))
+    }
+
+    func itemReference(for url: URL) -> WorkItemReference? {
+        guard url.host == "items.example.com", let number = Int(url.lastPathComponent) else { return nil }
+        return WorkItemReference(container: url.pathComponents.dropFirst().first ?? "", number: number)
+    }
 }
 
 @MainActor
@@ -153,7 +165,7 @@ final class ProjectsModelTests: XCTestCase {
         model.mode = .all
         XCTAssertEqual(model.visible.count, 2)
         model.mode = .recent
-        XCTAssertEqual(model.visible.map(\.number), [1])
+        XCTAssertEqual(model.visible.map(\.number), [1, 2], "Recent shows everything loaded")
         model.mode = .mine
         XCTAssertTrue(model.visible.isEmpty)
         model.setPersonForTesting("ann")
@@ -176,7 +188,16 @@ final class ProjectsModelTests: XCTestCase {
 
     func testASavedQueriesModeFallsBackWithoutTheFeature() {
         defaults.set("Queries", forKey: "projects.mode")
-        XCTAssertEqual(makeModel(FakeProvider()).mode, .all)
+        XCTAssertEqual(makeModel(FakeProvider()).mode, .recent)
+    }
+
+    func testTheViewSwitchMatchesItsOrder() {
+        defaults.set("All", forKey: "projects.mode")
+        XCTAssertEqual(makeModel(FakeProvider()).mode, .recent, "a saved All opens as Recent, which the switch offers")
+        XCTAssertEqual(makeModel(FakeProvider()).availableModes, [.mine, .recent, .board])
+        let provider = FakeProvider()
+        provider.extraFeatures = .queries
+        XCTAssertEqual(makeModel(provider).availableModes, [.mine, .queries, .recent, .board])
     }
 
     func testKeepsSettingsSavedBeforeTheViewsExisted() {
@@ -436,5 +457,147 @@ final class ProjectsModelTests: XCTestCase {
         model.onOpenLane = { _ in XCTFail("no policy") }
         XCTAssertFalse(model.canOpenLane)
         model.openLane(on: sampleItems()[0])
+    }
+}
+
+// MARK: - Queries, search and the lightbox
+
+extension ProjectsModelTests {
+    private func queryProvider() -> FakeProvider {
+        let provider = FakeProvider()
+        provider.extraFeatures = .queries
+        provider.rows = sampleItems()
+        provider.queryList = [WorkQuerySummary(id: "q1", title: "Active", container: "alpha"),
+                              WorkQuerySummary(id: "q2", title: "Planning", container: "beta", kind: .tree)]
+        let items = Dictionary(uniqueKeysWithValues: provider.rows.map { ($0.number, $0) })
+        provider.treeResults["q2"] = WorkQueryResult.tree(links: [(nil, 2), (2, 1)], items: items)
+        return provider
+    }
+
+    func testEveryQueryRunsAndGroupsByContainer() async {
+        let model = makeModel(queryProvider())
+        model.mode = .queries
+        await until { model.queryRuns.count == 2 && !model.isRunningQuery }
+        XCTAssertEqual(model.querySections.map(\.title).sorted(), ["alpha", "beta"])
+        let tree = model.querySections.first { $0.title == "beta" }?.entries.first
+        XCTAssertEqual(tree?.rows.map(\.depth), [0, 1])
+        XCTAssertEqual(model.visible.map(\.number).sorted(), [1, 2], "each item once across queries")
+        XCTAssertEqual(model.queryResults.map(\.number), [1], "the selected query's results")
+    }
+
+    func testQueryOpenStateOrderAndSortAreSaved() {
+        let model = makeModel(queryProvider())
+        model.toggleQuery("q2")
+        model.setQueryOrder(.name)
+        XCTAssertTrue(model.queryOrderAscending, "a new order starts in its own direction")
+        model.cycleQuerySort(.changed)
+        XCTAssertEqual(model.queryOrder, .lastChanged, "Changed also orders the queries")
+        XCTAssertTrue(model.queryOrderAscending)
+        model.setQueryWidth(.tags, to: 999)
+        let again = makeModel(queryProvider())
+        XCTAssertEqual(again.expandedQueryIDs, ["q2"])
+        XCTAssertEqual(again.queryOrder, .lastChanged)
+        XCTAssertEqual(again.queryRowSort, WorkQueryRowSort(column: .changed, ascending: true))
+        XCTAssertEqual(again.queryWidth(.tags), 400, "widths are clamped")
+        again.cycleQuerySort(.changed)
+        again.cycleQuerySort(.changed)
+        XCTAssertNil(again.queryRowSort, "a third click returns to the query's order")
+    }
+
+    func testArrowKeysWalkOpenQueries() async {
+        let model = makeModel(queryProvider())
+        model.mode = .queries
+        model.query.state = .all
+        await until { model.queryRuns.count == 2 && !model.isRunningQuery }
+        XCTAssertTrue(model.visibleQueryItems.isEmpty, "collapsed queries have no rows to walk")
+        model.expandAllQueries()
+        XCTAssertEqual(model.visibleQueryItems.count, 3)
+    }
+
+    func testTheLightboxKeepsATrail() async {
+        let provider = FakeProvider()
+        provider.rows = sampleItems()
+        let model = makeModel(provider)
+        model.setItemsForTesting(sampleItems())
+        model.openLightbox("alpha#1")
+        XCTAssertTrue(model.isLightboxOpen)
+        await until { model.isLightboxFull("alpha#1") }
+        XCTAssertEqual(model.lightboxItem("alpha#1")?.body, "Body of 1")
+        model.openLightbox(container: "beta", number: 2)
+        XCTAssertEqual(model.lightbox?.entries, ["alpha#1", "beta#2"])
+        model.lightboxBack()
+        XCTAssertEqual(model.lightbox?.current, "alpha#1")
+        XCTAssertTrue(model.lightbox?.canGoForward ?? false)
+        model.lightboxForward()
+        XCTAssertEqual(model.lightbox?.current, "beta#2")
+        model.showLightboxCrumb(at: 0)
+        XCTAssertEqual(model.lightboxTitle("alpha#1"), "#1 One")
+        model.closeLightbox()
+        XCTAssertNil(model.lightbox)
+    }
+
+    func testALinkInsideTheLightboxJoinsTheTrail() {
+        let provider = FakeProvider()
+        provider.rows = sampleItems()
+        let model = makeModel(provider)
+        model.setItemsForTesting(sampleItems())
+        model.openLightbox("alpha#1")
+        XCTAssertTrue(model.lightboxOpen(URL(string: "https://example.com/2")!), "a loaded item's address")
+        XCTAssertEqual(model.lightbox?.current, "beta#2")
+        XCTAssertTrue(model.lightboxOpen(URL(string: "https://items.example.com/gamma/9")!), "the provider's own link")
+        XCTAssertEqual(model.lightbox?.current, "gamma#9")
+        XCTAssertFalse(model.lightboxOpen(URL(string: "https://example.org/elsewhere")!))
+        XCTAssertEqual(model.lightbox?.entries.count, 3)
+    }
+
+    func testOpenInProjectsSelectsTheItemInAListThatHoldsIt() {
+        let model = makeModel(FakeProvider())
+        model.setItemsForTesting(sampleItems())
+        model.mode = .board
+        model.query.tag = "bug"
+        model.openLightbox("beta#2")
+        model.showInList("beta#2")
+        XCTAssertNil(model.lightbox)
+        XCTAssertEqual(model.mode, .recent)
+        XCTAssertNil(model.query.tag, "filters that hid it are cleared")
+        XCTAssertEqual(model.selectedItemID, "beta#2")
+    }
+
+    func testEditFromTheLightboxEditsItsItem() async {
+        let provider = FakeProvider()
+        provider.rows = sampleItems()
+        let model = makeModel(provider)
+        model.setItemsForTesting(sampleItems())
+        model.selectedItemID = "alpha#1"
+        model.openLightbox("beta#2")
+        await until { model.isLightboxFull("beta#2") }
+        XCTAssertEqual(model.itemToEdit?.id, "beta#2")
+        model.closeLightbox()
+        await until { model.detail != nil }
+        XCTAssertEqual(model.itemToEdit?.id, "alpha#1")
+    }
+
+    func testASearchedNumberNothingHoldsIsReadOnItsOwn() async {
+        let provider = FakeProvider()
+        provider.rows = sampleItems() + [WorkItem(container: "beta", number: 77, title: "Hidden", url: "https://example.com/77")]
+        let model = makeModel(provider)
+        model.setItemsForTesting(sampleItems())
+        model.query.search = "#77"
+        await model.resolveDirectHit()
+        XCTAssertEqual(model.directHit?.id, "beta#77")
+        model.openDirectHit()
+        XCTAssertEqual(model.lightbox?.current, "beta#77")
+        XCTAssertTrue(model.items.contains { $0.id == "beta#77" })
+        model.query.search = "#1"
+        await model.resolveDirectHit()
+        XCTAssertNil(model.directHit, "a loaded item answers it")
+    }
+
+    func testTheTableSortsByTheNewColumns() {
+        for column in [WorkItemSort.Column.state, .tags, .people] {
+            let sort = WorkItemSort(column: column, ascending: true)
+            XCTAssertEqual(WorkItemSort(comparator: sort.comparator), sort)
+            XCTAssertEqual(WorkItemSort(stored: sort.stored), sort)
+        }
     }
 }

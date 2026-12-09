@@ -1,0 +1,127 @@
+import DevMateCore
+import Foundation
+
+// The work-item lightbox: an item in full over the view, with Back, Forward
+// and a trail of every item it has shown. A link to another of the
+// provider's items clicked inside adds to the trail.
+extension ProjectsModel {
+    public var isLightboxOpen: Bool { lightbox != nil }
+
+    /// Opens `id` in the lightbox, or adds it to the trail when the lightbox
+    /// is already up. An app can route a link to an item here.
+    public func openLightbox(_ id: WorkItem.ID) {
+        if lightbox == nil { lightbox = LightboxHistory(id) } else { lightbox?.push(id) }
+        loadLightboxItem(id)
+    }
+
+    public func openLightbox(container: String, number: Int) {
+        openLightbox(WorkItemReference(container: container, number: number).id)
+    }
+
+    public func closeLightbox() {
+        if lightbox != nil { lightbox = nil }
+    }
+
+    public func lightboxBack() {
+        lightbox?.back()
+        if let id = lightbox?.current { loadLightboxItemIfNeeded(id) }
+    }
+
+    public func lightboxForward() {
+        lightbox?.forward()
+        if let id = lightbox?.current { loadLightboxItemIfNeeded(id) }
+    }
+
+    public func showLightboxCrumb(at position: Int) {
+        lightbox?.go(to: position)
+        if let id = lightbox?.current { loadLightboxItemIfNeeded(id) }
+    }
+
+    /// Closes the lightbox and selects the item in the list, switching to a
+    /// list that holds it when the open one does not.
+    public func showInList(_ id: WorkItem.ID) {
+        closeLightbox()
+        if let full = lightboxItems[id] { include(full) }
+        if mode == .board || !visible.contains(where: { $0.id == id }) {
+            if mode != .recent { mode = .recent }
+            if !visible.contains(where: { $0.id == id }) { clearFilters() }
+            if !visible.contains(where: { $0.id == id }) { query.state = .all }
+        }
+        selectedItemID = id
+    }
+
+    /// The item the lightbox shows, in full once read, with any change on
+    /// its way shown as if landed.
+    func lightboxItem(_ id: WorkItem.ID) -> WorkItem? {
+        let summary = pendingItems[id] ?? items.first { $0.id == id } ?? queryItem(id)
+        guard var full = lightboxItems[id] else { return summary }
+        if let summary, pendingItems[id] != nil {
+            full.tags = summary.tags
+            full.people = summary.people
+            full.plan = summary.plan
+            full.isOpen = summary.isOpen
+            full.stateName = summary.stateName
+            full.resolution = summary.resolution
+        }
+        return full
+    }
+
+    func isLightboxFull(_ id: WorkItem.ID) -> Bool { lightboxItems[id] != nil }
+
+    /// Words for a crumb: the item's title when known, else its reference.
+    public func lightboxTitle(_ id: WorkItem.ID) -> String {
+        if let item = lightboxItem(id) { return "#\(item.number) \(item.title)" }
+        return WorkItemReference(id: id).map { "\($0.container) #\($0.number)" } ?? id
+    }
+
+    func loadLightboxItemIfNeeded(_ id: WorkItem.ID) {
+        if lightboxItems[id] == nil, !lightboxLoading.contains(id) { loadLightboxItem(id) }
+    }
+
+    /// Reads the item, and its linked pull requests, for the lightbox.
+    func loadLightboxItem(_ id: WorkItem.ID) {
+        guard let reference = WorkItemReference(id: id) else {
+            lightboxErrors[id] = "That is not an item this view can read."
+            return
+        }
+        lightboxLoading.insert(id)
+        lightboxErrors[id] = nil
+        let provider = provider
+        let wantsLinks = features.contains(.linkedPullRequests)
+        Task {
+            do {
+                let full = try await provider.item(container: reference.container, number: reference.number)
+                let found = wantsLinks ? ((try? await provider.links(for: full)) ?? []) : []
+                lightboxItems[id] = full
+                lightboxLinks[id] = found
+                store(full)
+            } catch {
+                lightboxErrors[id] = error.localizedDescription
+            }
+            lightboxLoading.remove(id)
+        }
+        loadMetadata(reference.container)
+    }
+
+    /// A link clicked inside the lightbox: one of the provider's items joins
+    /// the trail, and any other web address opens in the browser.
+    func lightboxOpen(_ url: URL) -> Bool {
+        if let reference = provider.itemReference(for: url) {
+            openLightbox(reference.id)
+            return true
+        }
+        let address = url.absoluteString
+        if let known = (items + queryItems).first(where: { !$0.url.isEmpty && $0.url == address }) {
+            openLightbox(known.id)
+            return true
+        }
+        return false
+    }
+
+    /// The item Edit works on: the lightbox's when it is up, else the
+    /// selected one.
+    var itemToEdit: WorkItem? {
+        if let id = lightbox?.current { return lightboxItems[id] }
+        return detail
+    }
+}
