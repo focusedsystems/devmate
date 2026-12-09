@@ -54,9 +54,10 @@ import Testing
                                   plan: "Widgets\\Sprint 1")
         let operations = AzureProjectsProvider.createOperations(draft)
         let paths = operations.compactMap { $0["path"] as? String }
-        #expect(paths == ["/fields/System.Title", "/fields/System.Description", "/fields/System.Tags",
-                          "/fields/System.AssignedTo", "/fields/System.IterationPath"])
-        #expect(operations[2]["value"] as? String == "a; b")
+        #expect(paths == ["/fields/System.Title", "/multilineFieldsFormat/System.Description",
+                          "/fields/System.Description", "/fields/System.Tags", "/fields/System.AssignedTo",
+                          "/fields/System.IterationPath"])
+        #expect(operations[3]["value"] as? String == "a; b")
     }
 
     @Test func changesComputeTagsAndAssignee() {
@@ -138,7 +139,7 @@ import Testing
     @Test func declaresItsFeatures() {
         let provider = AzureProjectsProvider(cli: cli, projects: ["Widgets"])
         #expect(provider.features.contains(.boards) && provider.features.contains(.queries))
-        #expect(!provider.features.contains(.linkedPullRequests))
+        #expect(provider.features.contains(.linkedPullRequests))
         #expect(provider.laneProvider == .azureDevOps)
         #expect(provider.vocabulary.plan == "Iteration")
     }

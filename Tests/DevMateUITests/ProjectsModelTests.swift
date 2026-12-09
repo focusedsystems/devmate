@@ -16,6 +16,33 @@ final class FakeProvider: ProjectsProvider, @unchecked Sendable {
     var rows: [WorkItem] = []
     var board: WorkBoard?
     var extraFeatures: ProjectFeatures = []
+    var assigned: [WorkItem] = []
+    var everything: [WorkItem] = []
+    private var _options: [WorkListOptions] = []
+    private var _deleted: [String] = []
+    var options: [WorkListOptions] { lock.withLock { _options } }
+    var deleted: [String] { lock.withLock { _deleted } }
+
+    func assignedItems() async throws -> [WorkItem] { assigned }
+
+    func items(in container: String, options: WorkListOptions) async throws -> WorkListResult {
+        lock.withLock { _options.append(options) }
+        let found = rows.filter { $0.container == container && (options.includeClosed || $0.isOpen) }
+        guard let limit = options.limit, found.count > limit else { return WorkListResult(items: found) }
+        return WorkListResult(items: Array(found.prefix(limit)), truncated: true)
+    }
+
+    func allItems(options: WorkListOptions) async throws -> WorkListResult {
+        lock.withLock { _options.append(options) }
+        let found = everything.filter { options.includeClosed || $0.isOpen }
+        guard let limit = options.limit, found.count > limit else { return WorkListResult(items: found) }
+        return WorkListResult(items: Array(found.prefix(limit)), truncated: true)
+    }
+
+    func delete(_ item: WorkItem) async throws {
+        if fail { throw ProjectsProviderError("refused") }
+        lock.withLock { _deleted.append(item.id) }
+    }
 
     var vocabulary: ProjectsVocabulary { .generic }
     var features: ProjectFeatures {

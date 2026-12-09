@@ -248,7 +248,9 @@ public enum WorkQuerySections {
 
     /// The container a query belongs to: the one it names, or else the one
     /// most of its rows come from.
-    public static func group(of query: WorkQuerySummary, result: WorkQueryResult?) -> String {
+    public static func group(of query: WorkQuerySummary, result: WorkQueryResult?,
+                             groupKey: ((WorkQuerySummary) -> String?)? = nil) -> String {
+        if let key = groupKey?(query), !key.isEmpty { return key }
         if let container = query.container, !container.isEmpty { return container }
         var counts: [String: Int] = [:]
         for row in result?.rows ?? [] { counts[row.item.container, default: 0] += 1 }
@@ -260,7 +262,8 @@ public enum WorkQuerySections {
     /// otherwise its rows must match, keeping their parents. While anything
     /// narrows the list, a query with nothing left drops out.
     public static func build(queries: [WorkQuerySummary], results: [String: WorkQueryResult], filter: IssueQuery,
-                             order: WorkQueryOrder = .default, ascending: Bool? = nil) -> [WorkQuerySection] {
+                             order: WorkQueryOrder = .default, ascending: Bool? = nil,
+                             groupKey: ((WorkQuerySummary) -> String?)? = nil) -> [WorkQuerySection] {
         let ascending = ascending ?? order.defaultAscending
         let search = filter.search.trimmingCharacters(in: .whitespaces)
         let narrowing = filter.isFiltered || filter.state != .all
@@ -277,7 +280,7 @@ public enum WorkQuerySections {
             let rowsNarrow = rowFilter.isFiltered || rowFilter.state != .all
             let rows = result.map { rowsNarrow ? $0.rows(keeping: rowFilter.matches) : $0.rows } ?? []
             guard !narrowing || !rows.isEmpty || nameMatches else { continue }
-            let title = group(of: query, result: result)
+            let title = group(of: query, result: result, groupKey: groupKey)
             if grouped[title] == nil { titles.append(title) }
             grouped[title, default: []].append(WorkQueryEntry(query: query, rows: rows, isLoaded: result != nil,
                                                                truncated: result?.truncated ?? false,

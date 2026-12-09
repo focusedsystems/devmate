@@ -16,12 +16,18 @@ public struct AzureCLI: Sendable {
     /// The project a repository without one in its `remote` belongs to.
     public var defaultProject: String?
     public var executable: String?
+    /// When set, requests go straight to the REST API with the bearer token it
+    /// returns, instead of through `az`. An app that signs in on its own
+    /// supplies this; `az` stays the default.
+    public var tokenProvider: (@Sendable () throws -> String)?
 
     /// `organization` is a bare name or a full address.
-    public init(organization: String, defaultProject: String? = nil, executable: String? = ProcessRunner.find("az")) {
+    public init(organization: String, defaultProject: String? = nil, executable: String? = ProcessRunner.find("az"),
+                tokenProvider: (@Sendable () throws -> String)? = nil) {
         self.organization = Self.normalized(organization)
         self.defaultProject = defaultProject
         self.executable = executable
+        self.tokenProvider = tokenProvider
     }
 
     /// Where a bare organisation name lives.
@@ -71,8 +77,12 @@ public struct AzureCLI: Sendable {
     public func request(method: String = "GET", project: String?, team: String? = nil, path: String, query: [(String, String)] = [],
                         body: String? = nil, contentType: String? = nil, apiVersion: String = AzureCLI.apiVersion,
                         timeout: TimeInterval = 40) throws -> String {
-        guard let executable else { throw AzureCLIError("The Azure CLI (az) is not installed.") }
         let address = url(project: project, team: team, path: path, query: query, apiVersion: apiVersion)
+        if let tokenProvider {
+            return try Self.rest(method: method, address: address, body: body, contentType: contentType,
+                                 token: try tokenProvider(), timeout: timeout)
+        }
+        guard let executable else { throw AzureCLIError("The Azure CLI (az) is not installed.") }
         guard let result = ProcessRunner.run(executable, Self.arguments(method: method, url: address, body: body,
                                                                          contentType: contentType),
                                               timeout: timeout) else {
@@ -83,6 +93,50 @@ public struct AzureCLI: Sendable {
             throw AzureCLIError(message.isEmpty ? "az failed (exit \(result.status))." : message)
         }
         return result.output
+    }
+
+    private final class Reply: @unchecked Sendable {
+        var data = Data()
+        var status = 0
+        var failure: String?
+    }
+
+    /// One request over HTTPS with a bearer token. Blocks, like `az` does.
+    static func rest(method: String, address: String, body: String?, contentType: String?, token: String,
+                     timeout: TimeInterval) throws -> String {
+        guard let url = URL(string: address) else { throw AzureCLIError("That is not an address: \(address)") }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = method.uppercased()
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = Data(body.utf8)
+            request.setValue(contentType ?? "application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let reply = Reply()
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            reply.data = data ?? Data()
+            reply.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            reply.failure = error?.localizedDescription
+            done.signal()
+        }.resume()
+        guard done.wait(timeout: .now() + timeout + 5) == .success else {
+            throw AzureCLIError("Azure DevOps did not answer within \(Int(timeout)) seconds.")
+        }
+        if let failure = reply.failure { throw AzureCLIError(failure) }
+        let text = String(decoding: reply.data, as: UTF8.self)
+        guard (200..<300).contains(reply.status) else {
+            if reply.status == 401 || reply.status == 203 { throw AzureCLIError("Azure DevOps needs you to sign in again.") }
+            throw AzureCLIError(Self.message(in: text) ?? "Azure DevOps answered \(reply.status).")
+        }
+        return text.isEmpty ? "{}" : text
+    }
+
+    static func message(in text: String) -> String? {
+        guard let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return object["message"] as? String
     }
 
     func decode<T: Decodable>(_ type: T.Type, project: String?, team: String? = nil, path: String, query: [(String, String)] = [],

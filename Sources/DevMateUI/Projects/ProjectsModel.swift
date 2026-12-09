@@ -14,14 +14,42 @@ public struct ProjectsConfiguration: Sendable {
     public var cache: DiskCache?
     /// Nil hides "Open Lane".
     public var lanePolicy: LanePromptPolicy?
+    /// The type of the items the widget strip rolls work up to, such as the
+    /// provider's top-level type. Nil hides the rollup chart.
+    public var rollupType: String?
+    /// The board to open when none was chosen: its id or its title.
+    public var preferredBoard: String?
+    /// How many items a list read takes. Nil leaves it to the provider.
+    public var listLimit: Int?
+    /// Reads every container in one request, when the provider can.
+    public var orgWideList = false
+    /// Names the group a saved query sits under in the Queries list. Nil, or
+    /// a nil answer, groups by the query's own container.
+    public var queryGroupKey: (@Sendable (WorkQuerySummary) -> String?)?
+    /// Lines an app adds to a query's agent context, from the query and the
+    /// number of rows it returned.
+    public var queryAgentContext: (@Sendable (WorkQuerySummary, Int?) -> [(String, String)])?
+    /// Loads an image a provider's rich text names, with the app's sign-in.
+    public var imageLoader: (@Sendable (URL) async -> Data?)?
+    /// The note recorded with a branch's link to its item.
+    public var branchLinkComment: (@Sendable (WorkItem, String) -> String?)?
+    /// Prefixed to a suggested branch name, such as `users/`.
+    public var branchPrefix = ""
+    /// Asks before closing an item.
+    public var confirmsClose = false
 
     public init(containers: [String], defaultContainer: String? = nil, defaultsPrefix: String = "projects.",
-                cache: DiskCache? = nil, lanePolicy: LanePromptPolicy? = nil) {
+                cache: DiskCache? = nil, lanePolicy: LanePromptPolicy? = nil, rollupType: String? = nil,
+                preferredBoard: String? = nil, listLimit: Int? = nil, orgWideList: Bool = false) {
         self.containers = containers
         self.defaultContainer = defaultContainer
         self.defaultsPrefix = defaultsPrefix
         self.cache = cache
         self.lanePolicy = lanePolicy
+        self.rollupType = rollupType
+        self.preferredBoard = preferredBoard
+        self.listLimit = listLimit
+        self.orgWideList = orgWideList
     }
 }
 
@@ -84,6 +112,35 @@ public final class ProjectsModel: ObservableObject {
     /// Pastes work items into the app's agent session, never pressing Return.
     /// Nil hides Send to Agent and Copy for Agent.
     public var onSendToAgent: DevAgentSend?
+    /// Signs the person in, answering whether it worked. Retry runs it first.
+    public var onAuthRequired: (() async -> Bool)?
+    /// Takes a link to something that is not a work item, such as a pull
+    /// request or a run, and answers whether it opened it.
+    public var onOpenForeign: ((URL) -> Bool)?
+
+    /// True while the app is signing in, so an item opened before it lands
+    /// loads once it does.
+    @Published public var isAwaitingSignIn = false {
+        didSet { if oldValue, !isAwaitingSignIn { refresh() } }
+    }
+    /// The filter a tile applies to Mine; nil shows every item.
+    @Published public var tile: WorkItemTile? {
+        didSet {
+            if tile != nil, mode != .mine { mode = .mine }
+        }
+    }
+    /// What is assigned to the signed-in person, when the provider lists it.
+    @Published public internal(set) var assigned: [WorkItem] = []
+    @Published public internal(set) var assignedLoaded = false
+    /// True when a list read stopped at its limit.
+    @Published public internal(set) var listTruncated = false
+    @Published public internal(set) var relations: [WorkRelation] = []
+    @Published public internal(set) var attachments: [WorkAttachment] = []
+    /// Each item's fields, by item id, as the provider describes them.
+    @Published public internal(set) var fieldSchemas: [WorkItem.ID: [WorkFieldDescriptor]] = [:]
+    @Published var lightboxRelations: [WorkItem.ID: [WorkRelation]] = [:]
+    /// Edit-all mode in the detail, with Save All and Cancel.
+    @Published public var editingAllFields = false
 
     @Published public internal(set) var items: [WorkItem] = []
     @Published public private(set) var isLoading = false
@@ -102,11 +159,15 @@ public final class ProjectsModel: ObservableObject {
             var stored = query
             stored.search = ""
             if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: key("query")) }
+            // Closed items come with a read only when the list is limited
+            // or read in one request, which is when it matters.
+            if (oldValue.state == .open) != (query.state == .open), readsClosedOnDemand { load(force: true) }
         }
     }
     @Published public var mode: Mode {
         didSet {
             defaults.set(mode.rawValue, forKey: key("mode"))
+            if mode != .mine, tile != nil { tile = nil }
             if mode != .board { lastListMode = mode }
             if mode == .queries { loadQueriesIfStale() }
         }
@@ -207,7 +268,7 @@ public final class ProjectsModel: ObservableObject {
     @Published public internal(set) var directHit: WorkItem?
 
     @Published public var actionError: String?
-    @Published public private(set) var isWorking = false
+    @Published public internal(set) var isWorking = false
     @Published public var showingNewItem = false
     @Published public var editingItem = false
     @Published private var commentDrafts: [String: String] = [:]
@@ -300,19 +361,36 @@ public final class ProjectsModel: ObservableObject {
         let base: [WorkItem]
         switch mode {
         case .mine:
-            guard !currentPeople.isEmpty else { return [] }
-            base = displayedItems.filter(isMine)
+            base = mineItems
         case .queries:
             base = queryItems
         case .recent, .all, .board:
             base = displayedItems
         }
-        return query.apply(base.filter(inHostFilter))
+        var rows = query.apply(base.filter(inHostFilter))
+        if mode == .mine, let tile { rows = rows.filter { tile.matches($0, now: now) } }
+        return rows
     }
+
+    /// Every item assigned to the signed-in person: the provider's own list
+    /// when it has one, with any loaded item of theirs it left out.
+    var mineItems: [WorkItem] {
+        let known = displayedItems.filter(isMine)
+        guard assignedLoaded else { return currentPeople.isEmpty ? [] : known }
+        var seen = Set(known.map(\.id))
+        let extra = assigned.map { pendingItems[$0.id] ?? $0 }.filter { seen.insert($0.id).inserted }
+        return known + extra
+    }
+
+    /// Whether reading closed items needs a new read, because the list is
+    /// limited or read all at once.
+    var readsClosedOnDemand: Bool { configuration.listLimit != nil || usesOrgWideList }
+
+    var usesOrgWideList: Bool { configuration.orgWideList && features.contains(.orgWideList) }
 
     public var selectedItem: WorkItem? {
         guard let id = selectedItemID else { return nil }
-        return pendingItems[id] ?? items.first { $0.id == id } ?? queryItem(id)
+        return pendingItems[id] ?? items.first { $0.id == id } ?? assigned.first { $0.id == id } ?? queryItem(id)
     }
 
     /// The selected item with its body and comments when they have been read.
@@ -353,6 +431,9 @@ public final class ProjectsModel: ObservableObject {
         }
         return board
     }
+
+    /// The work items the open board's cards carry, for lookups.
+    var loadedBoardItems: [WorkItem] { loadedBoards.values.flatMap { $0.cards.compactMap(\.item) } }
 
     func isPending(cardID: String) -> Bool { pendingCards[cardID] != nil || pendingItems[cardID] != nil }
 
@@ -395,8 +476,27 @@ public final class ProjectsModel: ObservableObject {
         let generation = loadGeneration
         let provider = provider
         let containers = configuration.containers
+        let options = WorkListOptions(limit: configuration.listLimit, includeClosed: query.state != .open)
+        let orgWide = usesOrgWideList
+        let limited = configuration.listLimit != nil || options.includeClosed
         Task {
-            let (rows, errors, failed) = await Self.gather(containers, provider: provider)
+            let rows: [WorkItem], errors: [String], failed: Set<String>
+            if orgWide {
+                do {
+                    let result = try await provider.allItems(options: options)
+                    (rows, errors, failed) = (result.items, [], [])
+                    listTruncated = result.truncated
+                } catch {
+                    (rows, errors, failed) = ([], [error.localizedDescription], Set(containers))
+                }
+            } else if limited {
+                let read = await Self.gather(containers, provider: provider, options: options)
+                (rows, errors, failed) = (read.rows, read.errors, read.failed)
+                listTruncated = read.truncated
+            } else {
+                (rows, errors, failed) = await Self.gather(containers, provider: provider)
+                listTruncated = false
+            }
             guard generation == loadGeneration else { return }
             var merged = rows.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
             // What changed while this read was out is newer than its answer.
@@ -419,6 +519,21 @@ public final class ProjectsModel: ObservableObject {
         }
         loadPerson()
         loadBoards()
+        loadAssigned()
+    }
+
+    /// Reads what is assigned to the signed-in person, for providers that
+    /// can list it across containers.
+    public func loadAssigned() {
+        guard features.contains(.assignedItems) else { return }
+        let provider = provider
+        Task {
+            if let found = try? await provider.assignedItems() {
+                let ordered = found.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+                if assigned != ordered { assigned = ordered }
+                assignedLoaded = true
+            }
+        }
     }
 
     /// Reads every container, a few at a time. One that fails is named in
@@ -447,6 +562,42 @@ public final class ProjectsModel: ObservableObject {
             }
             return (rows, errors.sorted(), failed)
         }
+    }
+
+    /// Every container with a limit and closed items when asked, a few at a
+    /// time. `truncated` is true when any container had more.
+    nonisolated static func gather(_ containers: [String], provider: any ProjectsProvider, options: WorkListOptions) async
+        -> (rows: [WorkItem], errors: [String], failed: Set<String>, truncated: Bool) {
+        await withTaskGroup(of: (String, Result<WorkListResult, Error>).self) { group in
+            var rows: [WorkItem] = []
+            var errors: [String] = []
+            var failed: Set<String> = []
+            var truncated = false
+            var pending = containers.makeIterator()
+            func addNext() {
+                guard let container = pending.next() else { return }
+                group.addTask { await read(container, from: provider, options: options) }
+            }
+            for _ in 0..<readLimit { addNext() }
+            while let (container, result) = await group.next() {
+                switch result {
+                case .success(let found):
+                    rows += found.items
+                    truncated = truncated || found.truncated
+                case .failure(let error):
+                    errors.append("\(container): \(error.localizedDescription)")
+                    failed.insert(container)
+                }
+                addNext()
+            }
+            return (rows, errors.sorted(), failed, truncated)
+        }
+    }
+
+    nonisolated static func read(_ container: String, from provider: any ProjectsProvider, options: WorkListOptions) async
+        -> (String, Result<WorkListResult, Error>) {
+        do { return (container, .success(try await provider.items(in: container, options: options))) }
+        catch { return (container, .failure(error)) }
     }
 
     /// One container's items, or why they could not be read. The catch lives
@@ -479,6 +630,12 @@ public final class ProjectsModel: ObservableObject {
                 if boards != found { boards = found }
                 if boardError != nil { boardError = nil }
                 if let id = boardID, !found.contains(where: { $0.id == id }) { boardID = nil }
+                // An app's preferred board opens when the person never chose one.
+                if boardID == nil, defaults.object(forKey: key("board")) == nil,
+                   let preferred = configuration.preferredBoard?.lowercased(),
+                   let match = found.first(where: { $0.id.lowercased() == preferred || $0.title.lowercased() == preferred }) {
+                    boardID = match.id
+                }
                 if let id = boardID { loadBoard(id) }
             } catch {
                 boardError = error.localizedDescription
@@ -514,20 +671,34 @@ public final class ProjectsModel: ObservableObject {
         if detail?.id != item.id {
             detail = nil
             links = []
+            relations = []
+            attachments = []
+            editingAllFields = false
         }
         isLoadingDetail = true
         detailError = nil
+        // Nothing is read until the sign-in lands; `isAwaitingSignIn` going
+        // false reads it then.
+        guard !isAwaitingSignIn else { return }
         let container = item.container, number = item.number
         let wantsLinks = features.contains(.linkedPullRequests)
+        let wantsRelations = features.contains(.relations)
+        let wantsAttachments = features.contains(.attachments)
+        let wantsSchema = features.contains(.fields)
         let provider = provider
         detailTask = Task {
             do {
                 async let full = provider.item(container: container, number: number)
                 async let found = wantsLinks ? (try? await provider.links(for: item)) ?? [] : []
+                async let related = wantsRelations ? (try? await provider.relations(for: item)) ?? [] : []
+                async let attached = wantsAttachments ? (try? await provider.attachments(for: item)) ?? [] : []
                 let (value, foundLinks) = try await (full, found)
                 guard !Task.isCancelled else { return }
                 detail = value
                 links = foundLinks
+                relations = await related
+                attachments = await attached
+                if wantsSchema, let schema = try? await provider.fieldSchema(for: value) { fieldSchemas[value.id] = schema }
                 replaceInList(value)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -725,7 +896,7 @@ public final class ProjectsModel: ObservableObject {
         }
         guard boardID == nil, canMoveGroupedCards,
               let item = displayedItems.first(where: { $0.id == drag.cardID }) else { return false }
-        let columns = grouping.columns(for: visible, vocabulary: vocabulary)
+        let columns = groupedColumns()
         guard let column = columns.first(where: { $0.id == columnID }) else { return false }
         return grouping.change(moving: item, from: drag.columnKey, to: column.key, closeReason: provider.closeReasons(for: item).first,
                                plans: metadata[item.container]?.plans ?? []) != nil
@@ -739,7 +910,7 @@ public final class ProjectsModel: ObservableObject {
             moveCard(drag.cardID, on: boardID, to: columnID)
             return true
         }
-        guard let column = grouping.columns(for: visible, vocabulary: vocabulary).first(where: { $0.id == columnID }) else {
+        guard let column = groupedColumns().first(where: { $0.id == columnID }) else {
             return false
         }
         moveItem(drag.cardID, grouping: grouping, from: drag.columnKey, to: column.key)
@@ -837,15 +1008,7 @@ public final class ProjectsModel: ObservableObject {
     }
 
     /// The column an item with several values is moved out of: its first.
-    private func groupedColumnKey(of item: WorkItem) -> String? {
-        switch grouping {
-        case .plan: return item.plan?.title
-        case .tag: return item.tags.first?.name
-        case .person: return item.people.first?.id
-        case .container: return item.container
-        case .state: return item.isOpen ? IssueGrouping.openKey : IssueGrouping.closedKey
-        }
-    }
+    private func groupedColumnKey(of item: WorkItem) -> String? { grouping.keys(item).first }
 
     func moveTargets(forCard card: WorkBoardCard, on board: WorkBoard) -> [BoardMoveTarget] {
         board.columns.filter(\.acceptsDrops).map {
@@ -855,13 +1018,13 @@ public final class ProjectsModel: ObservableObject {
 
     func moveTargets(forItem item: WorkItem, inColumn key: String?) -> [BoardMoveTarget] {
         guard canMoveGroupedCards else { return [] }
-        return grouping.columns(for: visible, vocabulary: vocabulary).map {
+        return groupedColumns().map {
             BoardMoveTarget(id: $0.id, name: $0.name, isCurrent: $0.key == key)
         }
     }
 
     func moveGrouped(_ item: WorkItem, from key: String?, toColumn columnID: String) {
-        guard let column = grouping.columns(for: visible, vocabulary: vocabulary).first(where: { $0.id == columnID }) else {
+        guard let column = groupedColumns().first(where: { $0.id == columnID }) else {
             return
         }
         moveItem(item.id, grouping: grouping, from: key, to: column.key)
@@ -876,7 +1039,7 @@ public final class ProjectsModel: ObservableObject {
                 board.cards(in: column.id).compactMap { $0.itemID }.filter(visibleIDs.contains)
             }
         } else {
-            columns = grouping.columns(for: visible, vocabulary: vocabulary).map { $0.items.map(\.id) }
+            columns = groupedColumns().map { $0.items.map(\.id) }
         }
         let filled = columns.filter { !$0.isEmpty }
         guard let first = filled.first?.first else { return }

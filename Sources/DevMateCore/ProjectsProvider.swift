@@ -16,6 +16,22 @@ public struct ProjectFeatures: OptionSet, Hashable, Sendable {
     public static let linkedPullRequests = ProjectFeatures(rawValue: 1 << 7)
     public static let boards = ProjectFeatures(rawValue: 1 << 8)
     public static let queries = ProjectFeatures(rawValue: 1 << 9)
+    /// `assignedItems()` lists everything assigned to the signed-in person.
+    public static let assignedItems = ProjectFeatures(rawValue: 1 << 10)
+    /// `allItems(options:)` reads every container in one request.
+    public static let orgWideList = ProjectFeatures(rawValue: 1 << 11)
+    /// `fieldSchema(for:)` describes the item's fields.
+    public static let fields = ProjectFeatures(rawValue: 1 << 12)
+    public static let relations = ProjectFeatures(rawValue: 1 << 13)
+    public static let attachments = ProjectFeatures(rawValue: 1 << 14)
+    /// `linkCandidates` and `addLink` link code to an item.
+    public static let codeLinks = ProjectFeatures(rawValue: 1 << 15)
+    public static let delete = ProjectFeatures(rawValue: 1 << 16)
+    public static let lock = ProjectFeatures(rawValue: 1 << 17)
+    public static let commentEditing = ProjectFeatures(rawValue: 1 << 18)
+    public static let reactions = ProjectFeatures(rawValue: 1 << 19)
+    public static let branches = ProjectFeatures(rawValue: 1 << 20)
+    public static let createBoards = ProjectFeatures(rawValue: 1 << 21)
 }
 
 /// What a provider calls things in the filter row, the table and the detail.
@@ -119,6 +135,35 @@ public protocol ProjectsProvider: Sendable {
     /// The item a web address names, when it is one of this provider's, so a
     /// link to it can open in the view rather than the browser.
     func itemReference(for url: URL) -> WorkItemReference?
+
+    // Optional capabilities. Each is gated by a `ProjectFeatures` flag, and a
+    // provider without it answers as if the feature were absent.
+
+    /// Everything assigned to the signed-in person, across containers.
+    func assignedItems() async throws -> [WorkItem]
+    /// A container's items, with a limit and closed ones when asked.
+    func items(in container: String, options: WorkListOptions) async throws -> WorkListResult
+    /// Every container's items in one read.
+    func allItems(options: WorkListOptions) async throws -> WorkListResult
+    /// The fields the item has and how to edit them.
+    func fieldSchema(for item: WorkItem) async throws -> [WorkFieldDescriptor]
+    func relations(for item: WorkItem) async throws -> [WorkRelation]
+    func attachments(for item: WorkItem) async throws -> [WorkAttachment]
+    /// Signs a request for an attachment or an image.
+    func authorize(_ request: URLRequest) async throws -> URLRequest
+    /// Code that could be linked to the item, matching `query`.
+    func linkCandidates(for item: WorkItem, matching query: String) async throws -> [WorkLink]
+    func addLink(_ link: WorkLink, to item: WorkItem) async throws
+    func delete(_ item: WorkItem) async throws
+    func editComment(_ comment: WorkComment, body: String, on item: WorkItem) async throws
+    func deleteComment(_ comment: WorkComment, on item: WorkItem) async throws
+    /// Adds the reaction, or takes it back when the person already gave it.
+    func react(_ reaction: String, to comment: WorkComment, on item: WorkItem) async throws
+    /// What a mention of `person` looks like in a comment this provider keeps.
+    func mention(_ person: WorkPerson) -> String
+    /// Creates the branch and links it to the item.
+    func createBranch(_ request: WorkBranchRequest, for item: WorkItem) async throws
+    func createBoard(title: String, owner: String?) async throws -> WorkBoardSummary
 }
 
 extension ProjectsProvider {
@@ -169,4 +214,54 @@ extension ProjectsProvider {
     }
 
     public func itemReference(for url: URL) -> WorkItemReference? { nil }
+
+    public func assignedItems() async throws -> [WorkItem] { [] }
+
+    public func items(in container: String, options: WorkListOptions) async throws -> WorkListResult {
+        var found = try await items(in: container)
+        if !options.includeClosed { found = found.filter(\.isOpen) }
+        guard let limit = options.limit, found.count > limit else { return WorkListResult(items: found) }
+        return WorkListResult(items: Array(found.prefix(limit)), truncated: true)
+    }
+
+    public func allItems(options: WorkListOptions) async throws -> WorkListResult {
+        throw ProjectsProviderError("This provider cannot read every container at once.")
+    }
+
+    public func fieldSchema(for item: WorkItem) async throws -> [WorkFieldDescriptor] { [] }
+    public func relations(for item: WorkItem) async throws -> [WorkRelation] { [] }
+    public func attachments(for item: WorkItem) async throws -> [WorkAttachment] { [] }
+    public func authorize(_ request: URLRequest) async throws -> URLRequest { request }
+
+    public func linkCandidates(for item: WorkItem, matching query: String) async throws -> [WorkLink] { [] }
+
+    public func addLink(_ link: WorkLink, to item: WorkItem) async throws {
+        throw ProjectsProviderError("This provider cannot link code.")
+    }
+
+    public func delete(_ item: WorkItem) async throws {
+        throw ProjectsProviderError("This provider cannot delete items.")
+    }
+
+    public func editComment(_ comment: WorkComment, body: String, on item: WorkItem) async throws {
+        throw ProjectsProviderError("This provider cannot edit comments.")
+    }
+
+    public func deleteComment(_ comment: WorkComment, on item: WorkItem) async throws {
+        throw ProjectsProviderError("This provider cannot delete comments.")
+    }
+
+    public func react(_ reaction: String, to comment: WorkComment, on item: WorkItem) async throws {
+        throw ProjectsProviderError("This provider has no reactions.")
+    }
+
+    public func mention(_ person: WorkPerson) -> String { "@" + person.id }
+
+    public func createBranch(_ request: WorkBranchRequest, for item: WorkItem) async throws {
+        throw ProjectsProviderError("This provider cannot create branches.")
+    }
+
+    public func createBoard(title: String, owner: String?) async throws -> WorkBoardSummary {
+        throw ProjectsProviderError("This provider cannot create boards.")
+    }
 }

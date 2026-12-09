@@ -16,7 +16,8 @@ public struct GitHubProjectsProvider: ProjectsProvider {
     }
 
     public var features: ProjectFeatures {
-        [.create, .edit, .comment, .tags, .people, .plans, .closeReopen, .linkedPullRequests, .boards]
+        [.create, .edit, .comment, .tags, .people, .plans, .closeReopen, .linkedPullRequests, .boards,
+         .assignedItems, .lock, .delete, .commentEditing, .reactions, .branches, .createBoards]
     }
 
     public var closeReasons: [WorkCloseReason] {
@@ -53,7 +54,54 @@ public struct GitHubProjectsProvider: ProjectsProvider {
     }
 
     public func item(container: String, number: Int) async throws -> WorkItem {
-        Self.workItem(try await off { try $0.issue(repo: container, number: number) })
+        let (issue, extras) = try await off { gh in
+            (try gh.issue(repo: container, number: number), try? gh.issueExtras(repo: container, number: number))
+        }
+        var item = Self.workItem(issue)
+        if let extras {
+            item.locked = extras.locked
+            item.comments = item.comments?.map { comment in
+                var comment = comment
+                if let more = extras.comments[comment.id] {
+                    comment.isOwn = more.isOwn
+                    comment.reactions = more.reactions
+                }
+                return comment
+            }
+        }
+        return item
+    }
+
+    public func assignedItems() async throws -> [WorkItem] {
+        try await off { try $0.assignedIssues() }.map(Self.workItem)
+    }
+
+    public func delete(_ item: WorkItem) async throws {
+        let repo = item.container, number = item.number
+        try await off { try $0.deleteIssue(repo: repo, number: number) }
+    }
+
+    public func editComment(_ comment: WorkComment, body: String, on item: WorkItem) async throws {
+        try await off { try $0.editComment(id: comment.id, text: body) }
+    }
+
+    public func deleteComment(_ comment: WorkComment, on item: WorkItem) async throws {
+        try await off { try $0.deleteComment(id: comment.id) }
+    }
+
+    public func react(_ reaction: String, to comment: WorkComment, on item: WorkItem) async throws {
+        let mine = comment.reactions?.first { $0.id == reaction }?.isMine ?? false
+        try await off { try $0.react(content: reaction, to: comment.id, remove: mine) }
+    }
+
+    public func createBranch(_ request: WorkBranchRequest, for item: WorkItem) async throws {
+        let repo = item.container, number = item.number
+        try await off { try $0.develop(repo: repo, number: number, branch: request.name, base: request.base) }
+    }
+
+    public func createBoard(title: String, owner: String?) async throws -> WorkBoardSummary {
+        let project = try await off { try $0.createProject(title: title) }
+        return WorkBoardSummary(id: String(project.number), title: project.title)
     }
 
     public func links(for item: WorkItem) async throws -> [WorkLink] {
@@ -73,10 +121,16 @@ public struct GitHubProjectsProvider: ProjectsProvider {
                             people: ((try? await people) ?? []).map(Self.person))
     }
 
+    /// Creates the issue, and adds it to the project the draft names, with
+    /// its starting Status when it has one.
     public func create(_ draft: WorkItemDraft) async throws -> Int? {
         let address = try await off {
             try $0.createIssue(repo: draft.container, title: draft.title, body: draft.body, labels: draft.tags,
                                assignees: draft.people, milestone: draft.plan)
+        }
+        if let board = draft.board.flatMap({ Int($0) }) {
+            let status = draft.status
+            try? await off { try $0.addToProject(number: board, issueURL: address, status: status) }
         }
         return Self.issueNumber(fromAddress: address)
     }
@@ -101,6 +155,9 @@ public struct GitHubProjectsProvider: ProjectsProvider {
     public func apply(_ change: WorkItemChange, to item: WorkItem) async throws {
         let repo = item.container, number = item.number
         try await off { gh in
+            if let locked = change.locked {
+                if locked { try gh.lock(repo: repo, number: number) } else { try gh.unlock(repo: repo, number: number) }
+            }
             try gh.editIssue(repo: repo, number: number, title: change.title, body: change.body,
                              addLabels: change.addTags, removeLabels: change.removeTags,
                              addAssignees: change.addPeople, removeAssignees: change.removePeople,
@@ -178,7 +235,8 @@ public struct GitHubProjectsProvider: ProjectsProvider {
                         resolution: resolution, author: issue.author.map(person), tags: issue.labels.map(tag),
                         people: issue.assignees.map(person), plan: issue.milestone.map(plan),
                         createdAt: issue.createdAt, updatedAt: issue.updatedAt, closedAt: issue.closedAt,
-                        url: issue.url, body: issue.body, comments: issue.comments?.map(comment))
+                        url: issue.url, body: issue.body, comments: issue.comments?.map(comment),
+                        locked: issue.locked)
     }
 
     static func person(_ user: GitHubUser) -> WorkPerson { WorkPerson(id: user.login, name: user.name) }

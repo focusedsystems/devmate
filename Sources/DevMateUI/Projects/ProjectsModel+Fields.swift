@@ -1,0 +1,373 @@
+import DevMateCore
+import Foundation
+
+// Field edits, completion, deleting, branches, comments and the lookups an
+// app's dashboard can call. Every change goes through `change(_:_:)`, so it
+// reads the item again afterwards the way the instant menus do.
+extension ProjectsModel {
+    // MARK: Fields
+
+    /// Sets one field by its key, such as `WorkFieldKey.priority`. An empty
+    /// value clears it.
+    public func setField(_ key: String, to value: String, on item: WorkItem) {
+        Task { await change(item, WorkItemChange(setFields: [key: value])) }
+    }
+
+    /// Saves several fields at once, with a new title or body, for Edit All.
+    /// Returns false, leaving the editor open, when the provider refused.
+    public func saveFields(_ values: [String: String], title: String? = nil, body: String? = nil,
+                           on item: WorkItem) async -> Bool {
+        let change = WorkItemChange(title: title, body: body, setFields: values)
+        guard change.title != nil || change.body != nil || !values.isEmpty else { return true }
+        return await self.change(item, change)
+    }
+
+    /// The fields that differ between an item and edited values, so Save All
+    /// sends only what changed.
+    public func changedFields(_ edited: [String: String], from item: WorkItem) -> [String: String] {
+        edited.filter { key, value in value != currentValue(of: key, in: item) }
+    }
+
+    /// An item's value for a field key, as text.
+    public func currentValue(of key: String, in item: WorkItem) -> String {
+        switch key {
+        case WorkFieldKey.state: return item.stateName
+        case WorkFieldKey.kind: return item.kind ?? ""
+        case WorkFieldKey.priority: return item.priority.map(String.init) ?? ""
+        case WorkFieldKey.area: return item.area ?? ""
+        case WorkFieldKey.iteration: return item.plan?.id ?? ""
+        case WorkFieldKey.dueDate: return item.dueDate.map(WorkFieldKey.format) ?? ""
+        default: return item.fields?[key] ?? ""
+        }
+    }
+
+    public func schema(for item: WorkItem) -> [WorkFieldDescriptor] { fieldSchemas[item.id] ?? [] }
+
+    /// The values a picker offers: the schema's, else what metadata knows.
+    public func options(for descriptor: WorkFieldDescriptor, item: WorkItem) -> [String] {
+        guard descriptor.options.isEmpty else { return descriptor.options }
+        let known = metadata[item.container] ?? WorkMetadata()
+        switch descriptor.key {
+        case WorkFieldKey.state: return known.states(for: item.kind)
+        case WorkFieldKey.kind: return known.kinds
+        case WorkFieldKey.area: return known.areas
+        case WorkFieldKey.priority: return known.priorities.map(String.init)
+        case WorkFieldKey.iteration: return known.plans.map(\.id)
+        default: return []
+        }
+    }
+
+    public func reschedule(_ item: WorkItem, _ option: WorkReschedule) {
+        Task { await change(item, option.change()) }
+    }
+
+    /// Completes the item in the state its own type uses, or closes it the
+    /// provider's way when the type's states are not known.
+    public func complete(_ item: WorkItem, reason: WorkCloseReason? = nil) {
+        if let state = metadata[item.container]?.completionState(for: item.kind) {
+            Task { await change(item, WorkItemChange(setFields: [WorkFieldKey.state: state])) }
+        } else {
+            close(item, reason: reason ?? provider.closeReasons(for: item).first)
+        }
+    }
+
+    public func reactivate(_ item: WorkItem) {
+        if let state = metadata[item.container]?.reactivationState(for: item.kind) {
+            Task { await change(item, WorkItemChange(setFields: [WorkFieldKey.state: state])) }
+        } else {
+            reopen(item)
+        }
+    }
+
+    public func setLocked(_ locked: Bool, on item: WorkItem) {
+        Task { await change(item, WorkItemChange(locked: locked)) }
+    }
+
+    /// A draft prefilled from an item, for Create New Alike.
+    public func draftAlike(_ item: WorkItem) -> WorkItemDraft { WorkItemDraft(from: item) }
+
+    // MARK: Grouped boards
+
+    /// The columns of the open grouping: states in the order the provider
+    /// lists them, and Unassigned first when the provider has fields.
+    func groupedColumns() -> [WorkItemColumn] {
+        var order: [String] = []
+        if grouping == .status {
+            var seen = Set<String>()
+            let containers = Set(visible.map(\.container))
+            for container in configuration.containers where containers.contains(container) {
+                let known = metadata[container] ?? WorkMetadata()
+                for state in known.states(for: nil) where seen.insert(state.lowercased()).inserted { order.append(state) }
+            }
+        }
+        return grouping.columns(for: visible, vocabulary: vocabulary, stateOrder: order,
+                                unassignedFirst: features.contains(.fields))
+    }
+
+    // MARK: Deleting
+
+    /// The item that takes the selection when `item` goes: the one after it
+    /// in the list, else the one before.
+    func neighbour(of id: WorkItem.ID) -> WorkItem.ID? {
+        let rows = visible
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return nil }
+        if index + 1 < rows.count { return rows[index + 1].id }
+        return index > 0 ? rows[index - 1].id : nil
+    }
+
+    /// Deletes the item, then selects the next one. Returns false when the
+    /// provider refused.
+    @discardableResult
+    public func delete(_ item: WorkItem) async -> Bool {
+        isWorking = true
+        defer { isWorking = false }
+        let next = neighbour(of: item.id)
+        do {
+            try await provider.delete(item)
+            items.removeAll { $0.id == item.id }
+            assigned.removeAll { $0.id == item.id }
+            if lightbox?.current == item.id { closeLightbox() }
+            if selectedItemID == item.id { selectedItemID = next }
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    // MARK: Branches
+
+    public func suggestedBranchName(for item: WorkItem) -> String {
+        WorkBranchRequest.suggestedName(for: item, prefix: configuration.branchPrefix)
+    }
+
+    /// Creates the branch and links it to the item, with the app's note.
+    @discardableResult
+    public func createBranch(for item: WorkItem, repository: String, name: String, base: String? = nil) async -> Bool {
+        isWorking = true
+        defer { isWorking = false }
+        let request = WorkBranchRequest(repository: repository, name: name, base: base,
+                                        linkComment: configuration.branchLinkComment?(item, name))
+        do {
+            try await provider.createBranch(request, for: item)
+            await refreshDetail(of: item)
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    // MARK: Code links
+
+    public func linkCandidates(for item: WorkItem, matching text: String) async -> [WorkLink] {
+        do { return try await provider.linkCandidates(for: item, matching: text) }
+        catch {
+            actionError = error.localizedDescription
+            return []
+        }
+    }
+
+    @discardableResult
+    public func addLink(_ link: WorkLink, to item: WorkItem) async -> Bool {
+        do {
+            try await provider.addLink(link, to: item)
+            await refreshDetail(of: item)
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    func refreshDetail(of item: WorkItem) async {
+        if selectedItemID == item.id { loadDetail() }
+        if lightbox?.current == item.id { loadLightboxItem(item.id) }
+    }
+
+    // MARK: Comments
+
+    /// Whether the signed-in person wrote the comment.
+    public func isOwn(_ comment: WorkComment) -> Bool {
+        if let own = comment.isOwn { return own }
+        guard let author = comment.author else { return false }
+        return currentPeople.contains(author.id)
+    }
+
+    @discardableResult
+    public func editComment(_ comment: WorkComment, body: String, on item: WorkItem) async -> Bool {
+        await commentAction(item) { try await $0.editComment(comment, body: body, on: item) }
+    }
+
+    @discardableResult
+    public func deleteComment(_ comment: WorkComment, on item: WorkItem) async -> Bool {
+        await commentAction(item) { try await $0.deleteComment(comment, on: item) }
+    }
+
+    @discardableResult
+    public func react(_ reaction: String, to comment: WorkComment, on item: WorkItem) async -> Bool {
+        await commentAction(item) { try await $0.react(reaction, to: comment, on: item) }
+    }
+
+    private func commentAction(_ item: WorkItem, _ action: (any ProjectsProvider) async throws -> Void) async -> Bool {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await action(provider)
+            await refreshDetail(of: item)
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    /// What a mention of `person` looks like in a comment on `item`.
+    public func mention(_ person: WorkPerson, on item: WorkItem) -> String {
+        if let composite = provider as? CompositeProjectsProvider { return composite.mention(person, on: item) }
+        return provider.mention(person)
+    }
+
+    /// The people a comment on `item` can mention.
+    public func mentionable(on item: WorkItem) -> [WorkPerson] { metadata[item.container]?.people ?? [] }
+
+    // MARK: Sign-in
+
+    /// Retry: signs in through the app first when it supplied a way to, then
+    /// reads again.
+    public func retry() async {
+        if let onAuthRequired {
+            isAwaitingSignIn = true
+            _ = await onAuthRequired()
+            isAwaitingSignIn = false
+        } else {
+            refresh()
+        }
+    }
+
+    // MARK: Lookups
+
+    /// Every item any list holds, each once: the lists, what is assigned, the
+    /// queries' rows and the board's cards.
+    public var loadedItems: [WorkItem] {
+        var seen = Set<String>()
+        var all: [WorkItem] = []
+        let cards = loadedBoardItems
+        for item in displayedItems + assigned + queryItems + cards where seen.insert(item.id).inserted { all.append(item) }
+        return all
+    }
+
+    /// Items matching `text` among everything loaded, closed ones too.
+    public func search(_ text: String) -> [WorkItem] {
+        IssueQuery(state: .all, search: text).apply(loadedItems)
+    }
+
+    /// Items changed within the interval, newest first.
+    public func recentlyChanged(within interval: TimeInterval, now: Date = Date()) -> [WorkItem] {
+        let cutoff = now.addingTimeInterval(-interval)
+        return loadedItems.filter { ($0.updatedAt ?? .distantPast) >= cutoff }
+            .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+    }
+
+    /// The signed-in person's open items, newest change first, for a
+    /// dashboard.
+    public func myItems(limit: Int? = nil) -> [WorkItem] {
+        let rows = mineItems.filter(\.isOpen)
+            .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+        return limit.map { Array(rows.prefix($0)) } ?? rows
+    }
+
+    /// The item a reference names: `#12`, `12`, `<prefix>#12` or
+    /// `<container>#12`. Loaded items answer at once; otherwise the provider
+    /// is asked, one container after another.
+    public func lookup(reference: String) async -> WorkItem? {
+        let text = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let loaded = loadedItems
+        if let full = WorkItemReference(id: text), let hit = loaded.first(where: { $0.id == full.id }) { return hit }
+        let local = text.split(separator: "/").last.map(String.init) ?? text
+        guard let number = IssueQuery.number(in: local.lowercased()) else { return nil }
+        let named = containerNamed(in: text)
+        let candidates = loaded.filter { $0.number == number && (named == nil || $0.container.lowercased() == named) }
+        if let hit = candidates.sorted(by: { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }).first {
+            return hit
+        }
+        let containers = named.map { [$0] } ?? configuration.containers
+        for container in containers.prefix(Self.readLimit) {
+            if let found = try? await provider.item(container: container, number: number) { return found.summary }
+        }
+        return nil
+    }
+
+    /// The configured container a reference such as `owner/name#12` names.
+    private func containerNamed(in text: String) -> String? {
+        guard let hash = text.lastIndex(of: "#") else { return nil }
+        let head = text[..<hash].lowercased()
+        let tail = head.split(separator: "/").last.map(String.init) ?? head
+        return configuration.containers.first { $0.lowercased() == tail }?.lowercased()
+    }
+
+    /// Finds the item a reference names and selects it in the list.
+    @discardableResult
+    public func select(reference: String) async -> Bool {
+        guard let item = await lookup(reference: reference) else { return false }
+        include(item)
+        showInList(item.id)
+        return true
+    }
+
+    /// Reads everything the view shows, so a dashboard that embeds it has
+    /// the figures before the tab is opened.
+    public func preload() {
+        load()
+        loadAssigned()
+        if features.contains(.queries) { loadQueriesIfStale() }
+    }
+
+    // MARK: Mine's figures
+
+    /// The tiles' counts, from the signed-in person's open items.
+    public var tileStats: WorkItemStats { WorkItemStats(mineItems.filter(inHostFilter)) }
+
+    /// The items the widget strip counts: Mine's, before any tile narrows them.
+    var widgetItems: [WorkItem] { mineItems.filter(inHostFilter).filter(\.isOpen) }
+
+    public var stateCounts: [WorkItemStats.Count] { WorkItemStats.byState(widgetItems) }
+    public var kindCounts: [WorkItemStats.Count] { WorkItemStats.byKind(widgetItems) }
+
+    /// Open items counted under the nearest ancestor of the configured
+    /// rollup type; empty when the app named none.
+    public var rollupCounts: [WorkItemStats.Count] {
+        guard let type = configuration.rollupType, !type.isEmpty else { return [] }
+        return WorkItemStats.rolledUp(widgetItems, rollupType: type, ancestors: displayedItems + assigned)
+    }
+
+    /// Top lists for the strip: what changed last, what is due soonest and
+    /// what has gone quiet.
+    public func topLists(limit: Int = 5, now: Date = Date()) -> [(title: String, items: [WorkItem])] {
+        let open = widgetItems
+        let recent = open.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+        let due = open.filter { $0.dueDate != nil }.sorted { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
+        let quiet = open.filter { WorkItemTile.stale.matches($0, now: now) }
+            .sorted { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }
+        return [("Recently Updated", recent), ("Due Soonest", due), ("No Change in \(WorkItemTile.staleDays) Days", quiet)]
+            .filter { !$0.1.isEmpty }.map { ($0.0, Array($0.1.prefix(limit))) }
+    }
+
+    // MARK: Queries
+
+    /// A saved query as agent context, with the app's extra lines.
+    public func agentContext(for query: WorkQuerySummary) -> DevAgentContext {
+        let count = queryRuns[query.id]?.rows.count
+        var host = vocabulary.siteName
+        if let composite = provider as? CompositeProjectsProvider, let index = composite.hostIndex(ofTagged: query.id) {
+            host = composite.hosts[index].kind?.chipTitle ?? composite.hosts[index].name
+        }
+        return .query(query, resultCount: count, host: host, extra: configuration.queryAgentContext?(query, count) ?? [])
+    }
+
+    /// The id a query is known by to its provider, for Copy Query ID.
+    public func copyableID(of query: WorkQuerySummary) -> String {
+        query.id.split(separator: "|").last.map(String.init) ?? query.id
+    }
+}

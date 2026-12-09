@@ -88,12 +88,16 @@ extension ProjectsModel {
         lightboxErrors[id] = nil
         let provider = provider
         let wantsLinks = features.contains(.linkedPullRequests)
+        let wantsRelations = features.contains(.relations)
+        let wantsSchema = features.contains(.fields)
         Task {
             do {
                 let full = try await provider.item(container: reference.container, number: reference.number)
                 let found = wantsLinks ? ((try? await provider.links(for: full)) ?? []) : []
                 lightboxItems[id] = full
                 lightboxLinks[id] = found
+                if wantsRelations { lightboxRelations[id] = (try? await provider.relations(for: full)) ?? [] }
+                if wantsSchema, let schema = try? await provider.fieldSchema(for: full) { fieldSchemas[id] = schema }
                 store(full)
             } catch {
                 lightboxErrors[id] = error.localizedDescription
@@ -115,6 +119,7 @@ extension ProjectsModel {
             openLightbox(known.id)
             return true
         }
+        if onOpenForeign?(url) == true { return true }
         return false
     }
 

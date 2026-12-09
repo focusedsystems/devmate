@@ -196,4 +196,89 @@ public struct CompositeProjectsProvider: ProjectsProvider {
     public func itemReference(for url: URL) -> WorkItemReference? {
         hosts.lazy.compactMap { $0.provider.itemReference(for: url) }.first
     }
+
+    // MARK: Optional capabilities
+
+    private func host(of item: WorkItem) throws -> any ProjectsProvider { try provider(for: item.container) }
+
+    public func assignedItems() async throws -> [WorkItem] {
+        var found: [WorkItem] = []
+        for host in hosts where host.provider.features.contains(.assignedItems) {
+            found += (try? await host.provider.assignedItems()) ?? []
+        }
+        return found
+    }
+
+    public func items(in container: String, options: WorkListOptions) async throws -> WorkListResult {
+        try await provider(for: container).items(in: container, options: options)
+    }
+
+    public func allItems(options: WorkListOptions) async throws -> WorkListResult {
+        var found: [WorkItem] = []
+        var truncated = false
+        for host in hosts where host.provider.features.contains(.orgWideList) {
+            let result = try await host.provider.allItems(options: options)
+            found += result.items
+            truncated = truncated || result.truncated
+        }
+        return WorkListResult(items: found, truncated: truncated)
+    }
+
+    public func fieldSchema(for item: WorkItem) async throws -> [WorkFieldDescriptor] {
+        try await host(of: item).fieldSchema(for: item)
+    }
+
+    public func relations(for item: WorkItem) async throws -> [WorkRelation] {
+        try await host(of: item).relations(for: item)
+    }
+
+    public func attachments(for item: WorkItem) async throws -> [WorkAttachment] {
+        try await host(of: item).attachments(for: item)
+    }
+
+    public func authorize(_ request: URLRequest) async throws -> URLRequest {
+        var signed = request
+        for host in hosts { signed = try await host.provider.authorize(signed) }
+        return signed
+    }
+
+    public func linkCandidates(for item: WorkItem, matching query: String) async throws -> [WorkLink] {
+        try await host(of: item).linkCandidates(for: item, matching: query)
+    }
+
+    public func addLink(_ link: WorkLink, to item: WorkItem) async throws {
+        try await host(of: item).addLink(link, to: item)
+    }
+
+    public func delete(_ item: WorkItem) async throws { try await host(of: item).delete(item) }
+
+    public func editComment(_ comment: WorkComment, body: String, on item: WorkItem) async throws {
+        try await host(of: item).editComment(comment, body: body, on: item)
+    }
+
+    public func deleteComment(_ comment: WorkComment, on item: WorkItem) async throws {
+        try await host(of: item).deleteComment(comment, on: item)
+    }
+
+    public func react(_ reaction: String, to comment: WorkComment, on item: WorkItem) async throws {
+        try await host(of: item).react(reaction, to: comment, on: item)
+    }
+
+    public func mention(_ person: WorkPerson) -> String { hosts.first?.provider.mention(person) ?? "@" + person.id }
+
+    /// The mention for a person on one item's host.
+    public func mention(_ person: WorkPerson, on item: WorkItem) -> String {
+        host(for: item.container)?.provider.mention(person) ?? "@" + person.id
+    }
+
+    public func createBranch(_ request: WorkBranchRequest, for item: WorkItem) async throws {
+        try await host(of: item).createBranch(request, for: item)
+    }
+
+    public func createBoard(title: String, owner: String?) async throws -> WorkBoardSummary {
+        guard let host = hosts.first(where: { $0.provider.features.contains(.createBoards) }) else {
+            throw ProjectsProviderError("No host can create boards.")
+        }
+        return try await host.provider.createBoard(title: title, owner: owner)
+    }
 }
