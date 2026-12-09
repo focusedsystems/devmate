@@ -178,6 +178,7 @@ struct ProjectsControls: View {
         WorkSegmentBar(selection: $model.mode, options: model.availableModes, title: \.rawValue,
                        accessibilityLabel: "View")
         if model.mode == .board { boardSource }
+        if model.mode == .board, model.offersBoardGrouping { groupByMenu }
         if model.mode == .queries { sortMenu }
         filtersButton
         if model.query.isFiltered {
@@ -213,6 +214,29 @@ struct ProjectsControls: View {
         }
         .help(model.visibleBoards.isEmpty ? "No boards were found, so this groups the \(words.itemNoun.lowercased())s"
             : "Group the \(words.itemNoun.lowercased())s, or show a board's columns")
+    }
+
+    /// How a provider board lays out its cards: its columns, or a field.
+    private var groupByMenu: some View {
+        Menu {
+            Picker("Group By", selection: groupBinding) {
+                ForEach(model.boardGroupings) { grouping in
+                    Text(grouping.title).tag(grouping.id)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Group By: \(model.boardGrouping.title)", systemImage: "square.3.layers.3d.down.right")
+        }
+        .help("Group the board's cards by column or by a field")
+    }
+
+    private var groupBinding: Binding<String> {
+        Binding {
+            model.boardGrouping.id
+        } set: { id in
+            if let grouping = model.boardGroupings.first(where: { $0.id == id }) { model.setBoardGrouping(grouping) }
+        }
     }
 
     private var boardTitle: String {
