@@ -99,10 +99,12 @@ public final class RepoWorkspaceModel: ObservableObject {
     let worktrees = WorktreesModel { _, _ in .unavailable("no provider is set") }
 
     private let source: RegistryRepoSource
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let fallbackProtected: Set<String>
     private static let hiddenKey = "devmate.repos.hidden"
     private static let orderKey = "devmate.repos.order"
+    static let codeFoldersKey = "devmate.repos.codeFolders"
+    static let codePromptKey = "devmate.repos.codePromptDismissed"
 
     /// `preferredOrder` is the app's order for the sidebar, as checkout paths
     /// (or registry ids), used until the person reorders the list.
@@ -114,6 +116,8 @@ public final class RepoWorkspaceModel: ObservableObject {
         self.slots = slots
         self.defaults = defaults
         self.preferredOrder = preferredOrder
+        codeFolders = defaults.stringArray(forKey: Self.codeFoldersKey) ?? []
+        promptDismissed = defaults.bool(forKey: Self.codePromptKey)
         hiddenIDs = Set(defaults.stringArray(forKey: Self.hiddenKey) ?? [])
         savedOrder = defaults.stringArray(forKey: Self.orderKey)
         git.onError = { [weak self] title, message in self?.report(title: title, message) }
@@ -160,6 +164,23 @@ public final class RepoWorkspaceModel: ObservableObject {
     @Published private(set) var isDirty = false
     /// Bumped to scroll the open document to its `revealLine` again.
     @Published private(set) var revealToken = 0
+
+    // Registry changes, when the app lets Repos make them
+    /// Folders the person keeps their code in, searched for new clones.
+    @Published var codeFolders: [String] = []
+    /// Clones found under those folders that the list does not hold yet.
+    @Published var foundClones: [DevRepo] = []
+    @Published var isScanningClones = false
+    /// Set while the person decides whether to delete a clone: what it holds
+    /// that no remote does.
+    @Published var pendingDeletion: PendingDeletion?
+    @Published var promptDismissed = false
+
+    struct PendingDeletion: Identifiable {
+        var repo: DevRepo
+        var check: CloneRemovalCheck
+        var id: String { repo.id }
+    }
 
     // Feedback
     @Published var actionError: String?
@@ -464,6 +485,8 @@ public final class RepoWorkspaceModel: ObservableObject {
     }
 
     // MARK: - Feedback
+
+    func reportAction(title: String, _ error: Error) { report(title: title, error) }
 
     private func report(title: String = "Action failed", _ error: Error) {
         report(title: title, (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)

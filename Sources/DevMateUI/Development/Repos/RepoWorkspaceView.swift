@@ -33,6 +33,13 @@ struct ReposListView: View {
                     .padding(.vertical, 6)
                 Divider()
             }
+            if model.needsCodeLocation {
+                codeLocationPrompt
+                Divider()
+            } else if model.canChangeRegistry, !model.foundClones.isEmpty {
+                foundClonesBanner
+                Divider()
+            }
             if model.allRepos.isEmpty {
                 ContentUnavailableView("No repositories", systemImage: "folder",
                                        description: Text("This app's repository list is empty."))
@@ -45,8 +52,19 @@ struct ReposListView: View {
                 }
             }
         }
+        .sheet(isPresented: $reviewingClones) { FoundClonesSheet(model: model) }
+        .confirmationDialog(deletionTitle, isPresented: deletionPresented, titleVisibility: .visible,
+                            presenting: model.pendingDeletion) { _ in
+            Button("Move to Trash", role: .destructive) { Task { await model.confirmDeletion() } }
+            Button("Cancel", role: .cancel) { model.pendingDeletion = nil }
+        } message: { pending in
+            Text(pending.check.isSafe
+                 ? "Nothing here is missing from its remotes. The folder goes to the Trash and the repository leaves the list."
+                 : "The Trash will hold:\n" + pending.check.lossDescription.joined(separator: "\n"))
+        }
         .task {
             model.reloadRecords()
+            if model.canChangeRegistry { await model.scanForClones() }
             await model.refreshStatuses()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
@@ -55,6 +73,41 @@ struct ReposListView: View {
                 await model.refreshStatuses()
             }
         }
+    }
+
+    @State private var reviewingClones = false
+
+    private var deletionTitle: String {
+        model.pendingDeletion.map { "Delete the local clone of \($0.repo.name)?" } ?? ""
+    }
+
+    private var deletionPresented: Binding<Bool> {
+        Binding(get: { model.pendingDeletion != nil }, set: { if !$0 { model.pendingDeletion = nil } })
+    }
+
+    private var codeLocationPrompt: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Where do you keep your code?", systemImage: "folder.badge.questionmark").appFont(.callout, weight: .semibold)
+            Text("Choose the folders and new clones in them can be added to this list.")
+                .appFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Choose Folders…") { model.chooseCodeFolders() }
+                Button("Not Now") { model.dismissCodePrompt() }
+            }
+            .controlSize(.small)
+        }
+        .padding(10)
+    }
+
+    private var foundClonesBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "sparkle.magnifyingglass").foregroundStyle(.secondary)
+            Text("\(model.foundClones.count) new \(model.foundClones.count == 1 ? "clone" : "clones") found").appFont(.caption)
+            Spacer(minLength: 4)
+            Button("Review…") { reviewingClones = true }.controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
     }
 
     /// A segmented control cannot shrink below its labels, so a narrow
@@ -179,6 +232,14 @@ struct ReposListView: View {
         }
         Divider()
         Button(hidden ? "Show in Sidebar" : "Hide from Sidebar") { model.setHidden(repo, !hidden) }
+        DevAgentMenuItems(DevAgentContext.repository(name: repo.name, repoID: repo.id, host: repo.provider.agentHostName,
+                                                     remote: repo.remote, branch: model.statuses[repo.id]?.branch),
+                          send: model.slots.sendToAgent)
+        if model.canChangeRegistry {
+            Divider()
+            Button("Stop Tracking") { Task { await model.stopTracking(repo) } }
+            Button("Delete Local Clone…", role: .destructive) { Task { await model.requestDeletion(of: repo) } }
+        }
     }
 
     private func copy(_ text: String) {
@@ -398,7 +459,17 @@ struct RepoFilesPane: View {
                             model.open(row.node.path)
                         }
                     }
-                    .contextMenu { if let repo = model.selected { model.slots.fileMenu(repo, row.node.path) } }
+                    .contextMenu {
+                        if let repo = model.selected {
+                            model.slots.fileMenu(repo, row.node.path)
+                            if !row.node.isFolder {
+                                DevAgentMenuItems(DevAgentContext.file(path: row.node.path, repoName: repo.name, repoID: repo.id,
+                                                                       host: repo.provider.agentHostName,
+                                                                       branch: model.statusBranch(of: repo)),
+                                                  send: model.slots.sendToAgent)
+                            }
+                        }
+                    }
                 }
             }
             .padding(.vertical, 4)
@@ -517,6 +588,7 @@ struct RepoEditorPane: View {
                 if model.isDirty { Text("Edited").foregroundStyle(.secondary) }
                 if document.isReadOnly { Text("Read only").foregroundStyle(.secondary) }
                 Spacer()
+                if let repo = model.selected { model.slots.editorHeader(repo, document.path) }
                 Button("Revert") { confirmRevert = true }
                     .disabled(!model.isDirty)
                 Button("Close") { model.closeEditor() }
@@ -582,5 +654,57 @@ public struct RepoWorkspaceView: View {
     public static func submitSearch(_ text: String, model: RepoWorkspaceModel) {
         model.git.focusedPanel = .browse
         Task { await model.grep(text) }
+    }
+}
+
+extension RepoProviderKind {
+    /// The host's name as the agent handoff words it.
+    var agentHostName: String {
+        switch self {
+        case .github: "GitHub"
+        case .azureDevOps: "Azure DevOps"
+        case .local: "Local"
+        }
+    }
+}
+
+/// Clones found under the code folders, each with a switch, added to the
+/// list together.
+struct FoundClonesSheet: View {
+    @ObservedObject var model: RepoWorkspaceModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: Set<String> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("New Clones").appFont(.headline)
+            Text("Found under \(model.codeFolders.map(GitPaths.abbreviate).joined(separator: ", ")).")
+                .appFont(.caption).foregroundStyle(.secondary)
+            List(model.foundClones) { repo in
+                Toggle(isOn: Binding(get: { chosen.contains(repo.id) },
+                                     set: { if $0 { chosen.insert(repo.id) } else { chosen.remove(repo.id) } })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(repo.name)
+                        Text(repo.path).appFont(.caption, design: .monospaced).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(minHeight: 200)
+            HStack {
+                Button("Folders…") { model.chooseCodeFolders() }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Add \(chosen.count)") {
+                    let picked = model.foundClones.filter { chosen.contains($0.id) }
+                    Task { await model.track(picked) }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(chosen.isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 480)
+        .onAppear { chosen = Set(model.foundClones.map(\.id)) }
     }
 }
