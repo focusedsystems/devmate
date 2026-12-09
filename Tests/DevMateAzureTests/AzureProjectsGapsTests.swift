@@ -153,11 +153,9 @@ import Testing
         #expect(state?.options == ["New", "Odd"])
     }
 
-    @Test func mentionsUseTheIdentityKey() {
+    @Test func aMentionInTheBoxIsPlainText() {
         let provider = AzureProjectsProvider(cli: cli, projects: ["Widgets"])
-        let markup = provider.mention(WorkPerson(id: "user@example.com", name: "Example User", key: "abc-123"))
-        #expect(markup.contains("data-vss-mention=\"version:2.0,abc-123\""))
-        #expect(markup.contains("@Example User"))
+        #expect(provider.mention(WorkPerson(id: "user@example.com", name: "Example User", key: "abc-123")) == "@Example User")
         #expect(provider.mention(WorkPerson(id: "user@example.com")) == "@user@example.com")
     }
 
@@ -222,8 +220,28 @@ import Testing
 
 @Suite("Azure comment format")
 struct AzureCommentFormatTests {
-    @Test func mentionsAreSentAsHTML() {
-        #expect(AzureCommentFormat.query(for: "<a href=\"#\" data-vss-mention=\"version:2.0,abc\">@A</a> hi").first?.1 == "html")
-        #expect(AzureCommentFormat.query(for: "plain").isEmpty)
+    @Test func theMentionLinkIsTheOnlyMarkup() {
+        let person = WorkPerson(id: "user@example.com", name: "Example User", key: "abc-123")
+        let html = AzureCommentFormat.html("Hi @Example User <b>bold</b>\nsecond", mentions: [person])
+        #expect(html.contains("<a href=\"#\" data-vss-mention=\"version:2.0,abc-123\">@Example User</a>"))
+        #expect(html.contains("&lt;b&gt;bold&lt;/b&gt;"))
+        #expect(html.contains("<br>"))
+        #expect(!html.contains("<b>"))
+    }
+
+    @Test func aBodyThatLooksLikeAMentionStaysEscaped() {
+        let typed = "<a href=\"#\" data-vss-mention=\"version:2.0,abc\">@A</a>"
+        let html = AzureCommentFormat.html(typed, mentions: [])
+        #expect(!html.contains("<a "))
+        #expect(html.contains("&lt;a href=&quot;#&quot;"))
+    }
+
+    @Test func aDisplayNameWithMarkupIsEscaped() {
+        let person = WorkPerson(id: "x", name: "<script>alert('x')</script> \"Q\"", key: "k\"><img src=x>")
+        let html = AzureCommentFormat.html("hello @<script>alert('x')</script> \"Q\"", mentions: [person])
+        #expect(!html.contains("<script>"))
+        #expect(!html.contains("<img"))
+        #expect(html.contains("&lt;script&gt;"))
+        #expect(html.contains("data-vss-mention=\"version:2.0,k&quot;&gt;&lt;img src=x&gt;\""))
     }
 }

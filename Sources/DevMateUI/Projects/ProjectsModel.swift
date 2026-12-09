@@ -281,6 +281,8 @@ public final class ProjectsModel: ObservableObject {
     @Published public var showingNewItem = false
     @Published public var editingItem = false
     @Published private var commentDrafts: [String: String] = [:]
+    /// People the Mention menu put in each draft, which is never saved.
+    var commentMentions: [String: [WorkPerson]] = [:]
 
     private struct PendingCardMove { var boardID: String; var columnID: String }
 
@@ -814,8 +816,11 @@ public final class ProjectsModel: ObservableObject {
         isWorking = true
         defer { isWorking = false }
         do {
-            try await provider.comment(text, on: item)
+            // Only a mention still in the text counts, and only one the menu inserted.
+            let named = (commentMentions[item.id] ?? []).filter { text.contains(mention($0, on: item)) }
+            try await provider.comment(text, mentions: named, on: item)
             setCommentDraft("", for: item.id)
+            commentMentions[item.id] = nil
             await reread(item, fallback: nil)
             return true
         } catch {

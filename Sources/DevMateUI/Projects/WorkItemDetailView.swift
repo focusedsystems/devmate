@@ -345,7 +345,12 @@ struct CommentComposer: View {
                 if !people.isEmpty, !previewing {
                     Menu {
                         ForEach(people) { person in
-                            Button(person.display) { draft.wrappedValue += model.mention(person, on: item) + " " }
+                            Button(person.display) {
+                                draft.wrappedValue += model.mention(person, on: item) + " "
+                                var named = model.commentMentions[item.id] ?? []
+                                if !named.contains(where: { $0.id == person.id }) { named.append(person) }
+                                model.commentMentions[item.id] = named
+                            }
                         }
                     } label: {
                         Label("Mention", systemImage: "at")

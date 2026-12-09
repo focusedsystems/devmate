@@ -159,8 +159,12 @@ public protocol ProjectsProvider: Sendable {
     func deleteComment(_ comment: WorkComment, on item: WorkItem) async throws
     /// Adds the reaction, or takes it back when the person already gave it.
     func react(_ reaction: String, to comment: WorkComment, on item: WorkItem) async throws
-    /// What a mention of `person` looks like in a comment this provider keeps.
+    /// What a mention of `person` looks like in the comment box: plain text.
     func mention(_ person: WorkPerson) -> String
+    /// Posts a comment whose text names `mentions`, each written as the
+    /// text `mention(_:)` returned. A provider that links them does so
+    /// itself and treats every other character of the body as text.
+    func comment(_ body: String, mentions: [WorkPerson], on item: WorkItem) async throws
     /// Creates the branch and links it to the item.
     func createBranch(_ request: WorkBranchRequest, for item: WorkItem) async throws
     func createBoard(title: String, owner: String?) async throws -> WorkBoardSummary
@@ -256,6 +260,10 @@ extension ProjectsProvider {
     }
 
     public func mention(_ person: WorkPerson) -> String { "@" + person.id }
+
+    public func comment(_ body: String, mentions: [WorkPerson], on item: WorkItem) async throws {
+        try await comment(body, on: item)
+    }
 
     public func createBranch(_ request: WorkBranchRequest, for item: WorkItem) async throws {
         throw ProjectsProviderError("This provider cannot create branches.")

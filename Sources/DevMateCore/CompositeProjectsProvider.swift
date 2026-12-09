@@ -133,6 +133,10 @@ public struct CompositeProjectsProvider: ProjectsProvider {
         try await provider(for: item.container).comment(body, on: item)
     }
 
+    public func comment(_ body: String, mentions: [WorkPerson], on item: WorkItem) async throws {
+        try await provider(for: item.container).comment(body, mentions: mentions, on: item)
+    }
+
     public func boards() async throws -> [WorkBoardSummary] {
         var found: [WorkBoardSummary] = []
         for (index, host) in hosts.enumerated() where host.provider.features.contains(.boards) {
