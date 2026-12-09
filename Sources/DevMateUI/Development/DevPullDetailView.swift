@@ -99,9 +99,13 @@ struct DevPullDetailView: View {
                     Text(pull.title).appFont(.title3, weight: .semibold).lineLimit(2).textSelection(.enabled)
                     if pull.isDraft { DevPullTag(text: "Draft", color: .secondary) }
                     if model.isMine(pull) { DevPullTag(text: "Mine", color: .accentColor) }
+                    if pull.hasConflicts && pull.state.isOpen { DevPullTag(text: "Conflicts", color: .orange) }
+                    if !pull.state.isOpen && pull.state != .draft {
+                        DevPullTag(text: pull.state == .merged ? "Merged" : "Closed", color: pull.state == .merged ? .purple : .secondary)
+                    }
                 }
                 HStack(spacing: 6) {
-                    Text("\(pull.repo) #\(pull.number)").appFont(.caption, design: .monospaced)
+                    Text("\(pull.repo) \(pull.reference)").appFont(.caption, design: .monospaced)
                     Image(systemName: "arrow.triangle.branch").imageScale(.small)
                     Text("\(pull.headBranch ?? "?") \u{2192} \(detail?.baseRef ?? pull.baseBranch ?? "?")")
                         .appFont(.caption, design: .monospaced)
@@ -123,8 +127,8 @@ struct DevPullDetailView: View {
             .help("\(commentCount) \(commentCount == 1 ? "comment" : "comments")")
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(commentCount) comments")
-            if let updated = pull.updatedAt {
-                Text("Updated \(DevWeb.relative(updated))").appFont(.caption).foregroundStyle(.secondary).fixedSize()
+            if pull.updatedAt != nil || pull.createdAt != nil {
+                Text(DevPullAge.label(for: pull)).appFont(.caption).foregroundStyle(.secondary).fixedSize()
             }
             DevAgentButton(context: model.agentContext(pull), send: model.slots.sendToAgent)
             Button { DevWeb.copy("\(pull.title)\n\(pull.url)") } label: { Label("Copy Title and Link", systemImage: "doc.on.doc") }
@@ -150,35 +154,14 @@ struct DevPullDetailView: View {
     /// The host of the pull request's repository.
     private var host: RepoProviderKind { model.host(ofRepo: pull.repoID) }
 
-    private var commentCount: Int { detail.map { PullActivity.conversation($0.comments).count } ?? 0 }
+    private var commentCount: Int {
+        detail.map { PullActivity.conversation($0.comments).count } ?? pull.commentCount
+    }
 
-    /// Up to four reviewers as initials, then how many more.
+    /// Up to four reviewers as initials coloured by vote, then how many more.
     @ViewBuilder
     private var reviewerBubbles: some View {
-        let reviewers = pull.reviewers ?? []
-        let shown = Array(reviewers.prefix(4))
-        if !shown.isEmpty {
-            HStack(spacing: -4) {
-                ForEach(shown, id: \.self) { name in
-                    Text(Self.initials(name))
-                        .appFont(fixed: 8, weight: .semibold)
-                        .foregroundStyle(.white)
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color.secondary))
-                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
-                        .help(name)
-                }
-                if reviewers.count > shown.count {
-                    Text("+\(reviewers.count - shown.count)")
-                        .appFont(fixed: 8, weight: .semibold)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color.secondary.opacity(0.2)))
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Reviewers: " + reviewers.joined(separator: ", "))
-        }
+        DevReviewerBubbles(reviewers: pull.reviewerDetails, limit: 4)
     }
 
     static func initials(_ name: String) -> String {
@@ -242,7 +225,7 @@ struct DevPullDetailView: View {
             }
             .help(isAzure ? "Abandon this pull request" : "Close without merging")
         }
-        .disabled(isRunning)
+        .disabled(isRunning || !pull.state.isOpen && pull.state != .draft)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }
@@ -250,7 +233,7 @@ struct DevPullDetailView: View {
     @ViewBuilder
     private var mergeMethodItems: some View {
         Picker("Merge Method", selection: $mergeName) {
-            ForEach(DevMergeMethod.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
+            ForEach(model.provider(forRepo: pull.repoID).mergeMethods, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
         }
         .pickerStyle(.inline)
     }
@@ -290,6 +273,7 @@ struct DevPullDetailView: View {
                         DevMarkdown(content: detail.body, provider: model.provider(forRepo: pull.repoID))
                         model.slots.pullDetail(pull)
                     }
+                    if !detail.checks.isEmpty { checksList(detail.checks) }
                     if isWide {
                         HStack(alignment: .top, spacing: 16) {
                             VStack(alignment: .leading, spacing: 18) {
@@ -298,6 +282,7 @@ struct DevPullDetailView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                             commits(detail).frame(maxWidth: .infinity, alignment: .topLeading)
+                            model.slots.pullDetailSidebar(pull).frame(maxWidth: 280, alignment: .topLeading)
                         }
                     } else {
                         conversation(detail)
@@ -341,6 +326,46 @@ struct DevPullDetailView: View {
             if let count { Text("\(count)").appFont(.headline).monospacedDigit().foregroundStyle(.secondary) }
         }
         .accessibilityAddTraits(.isHeader)
+    }
+
+    private func checksList(_ checks: [DevPullCheck]) -> some View {
+        section("Checks", count: checks.count) {
+            ForEach(checks) { check in
+                HStack(spacing: 6) {
+                    Image(systemName: Self.symbol(check.state)).foregroundStyle(Self.color(check.state))
+                        .frame(width: 16)
+                    Text(check.name).appFont(.callout).textSelection(.enabled)
+                    if check.isRequired { DevPullTag(text: "Required", color: .secondary) }
+                    Spacer(minLength: 4)
+                    if let url = check.detailsURL {
+                        Button { DevWeb.open(url) } label: { Label("Open Details", systemImage: "arrow.up.right.square") }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .help("Open the check's details")
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    static func symbol(_ state: DevPullCheck.State) -> String {
+        switch state {
+        case .success: "checkmark.circle.fill"
+        case .failure: "xmark.circle.fill"
+        case .pending: "clock.fill"
+        case .neutral: "minus.circle.fill"
+        case .skipped: "arrow.uturn.right.circle.fill"
+        }
+    }
+
+    static func color(_ state: DevPullCheck.State) -> Color {
+        switch state {
+        case .success: .green
+        case .failure: .red
+        case .pending: .orange
+        case .neutral, .skipped: .secondary
+        }
     }
 
     @ViewBuilder

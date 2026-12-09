@@ -43,11 +43,11 @@ struct DevPullsView: View {
         let rows = model.visiblePulls
         return List(selection: $model.selectedPull) {
             if model.pullsGroupedByRepo {
-                ForEach(model.visiblePullGroups, id: \.repo) { group in
-                    Section(isExpanded: expanded(group.repo)) {
+                ForEach(model.visiblePullGroups, id: \.repoID) { group in
+                    Section(isExpanded: expanded(group.repoID)) {
                         ForEach(group.pulls) { pull in row(pull, showsRepository: false) }
                     } header: {
-                        groupHeader(group.repo, count: group.pulls.count)
+                        groupHeader(group.repoID, name: group.repo, count: group.pulls.count)
                     }
                 }
             } else {
@@ -76,6 +76,7 @@ struct DevPullsView: View {
                    isCheckingOut: model.isCheckingOut(pull),
                    host: model.hosts.count > 1 ? model.host(ofRepo: pull.repoID) : nil)
             .tag(pull.id)
+            .onDrag { NSItemProvider(object: model.agentContext(pull).text as NSString) }
     }
 
     private func expanded(_ repo: String) -> Binding<Bool> {
@@ -85,11 +86,16 @@ struct DevPullsView: View {
                 })
     }
 
-    private func groupHeader(_ repo: String, count: Int) -> some View {
+    private func groupHeader(_ repoID: String, name repo: String, count: Int) -> some View {
         HStack(spacing: 6) {
             Text(repo)
             Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
         }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.togglePullGroup(repoID, all: NSEvent.modifierFlags.contains(.option))
+        }
+        .help("Option-click to expand or collapse every group")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(repo), \(count) pull requests")
         .contextMenu {
@@ -274,7 +280,16 @@ struct DevPullRow: View {
                 Text(pull.title).appFont(.body, weight: .medium).lineLimit(2).help(pull.title)
                 Spacer(minLength: 4)
                 if isCheckingOut { ProgressView().controlSize(.small) }
-                Text(DevWeb.relative(pull.updatedAt))
+                if pull.commentCount > 0 {
+                    HStack(spacing: 2) {
+                        Image(systemName: "bubble.left").appFont(fixed: 9)
+                        Text("\(pull.commentCount)").monospacedDigit()
+                    }
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("\(pull.commentCount) \(pull.commentCount == 1 ? "comment" : "comments")")
+                }
+                Text(DevPullAge.label(for: pull))
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -286,7 +301,7 @@ struct DevPullRow: View {
                         .foregroundStyle(host.chipTint)
                         .help(host.chipTitle)
                 }
-                Text("#\(pull.number)").monospacedDigit()
+                Text(pull.reference).monospacedDigit()
                 if showsRepository {
                     Text("·")
                     Text(pull.repo).lineLimit(1)
@@ -300,8 +315,12 @@ struct DevPullRow: View {
                     Text(branch).appFont(.caption, design: .monospaced).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 4)
+                DevReviewerBubbles(reviewers: pull.reviewerDetails, limit: 3)
+                if pull.hasConflicts && pull.state.isOpen { DevPullTag(text: "Conflicts", color: .orange) }
                 if pull.isDraft { DevPullTag(text: "Draft", color: .secondary) }
-                if isMine { DevPullTag(text: "Mine", color: .accentColor) }
+                if pull.relations.contains(.createdByMe) { DevPullTag(text: "Mine", color: .accentColor) }
+                else if pull.relations.contains(.reviewRequested) { DevPullTag(text: "Review", color: .purple) }
+                else if isMine { DevPullTag(text: "Mine", color: .accentColor) }
                 if pull.review != .none { DevPullTag(text: pull.review.shortTitle, color: pull.review.color) }
             }
             .appFont(.caption)
@@ -309,6 +328,67 @@ struct DevPullRow: View {
         }
         .padding(.vertical, 3)
         .accessibilityElement(children: .combine)
+    }
+}
+
+extension DevReviewVote {
+    var title: String {
+        switch self {
+        case .approved: "Approved"
+        case .approvedWithSuggestions: "Approved with suggestions"
+        case .waitingForAuthor: "Waiting for author"
+        case .rejected: "Rejected"
+        case .noVote: "No vote"
+        }
+    }
+}
+
+/// How old a pull request is: when it last changed, or when it was opened
+/// if the host gives nothing later.
+enum DevPullAge {
+    static func label(for pull: DevPullRequest) -> String {
+        if pull.wasUpdatedAfterCreation { return "Updated " + DevWeb.relative(pull.updatedAt) }
+        if let created = pull.createdAt { return "Created " + DevWeb.relative(created) }
+        return DevWeb.relative(pull.updatedAt)
+    }
+}
+
+/// Up to `limit` reviewers as initials, coloured by their vote, then how many
+/// more.
+struct DevReviewerBubbles: View {
+    let reviewers: [DevReviewer]
+    var limit = 4
+
+    var body: some View {
+        let shown = Array(reviewers.prefix(limit))
+        if !shown.isEmpty {
+            HStack(spacing: -4) {
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, reviewer in
+                    Text(reviewer.initials)
+                        .appFont(fixed: 8, weight: .semibold)
+                        .foregroundStyle(.white)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Self.color(reviewer.vote)))
+                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
+                        .help("\(reviewer.name), \(reviewer.vote.title)")
+                }
+                if reviewers.count > shown.count {
+                    Text("+\(reviewers.count - shown.count)")
+                        .appFont(fixed: 8, weight: .semibold)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Color.secondary.opacity(0.2)))
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Reviewers: " + reviewers.map { "\($0.name), \($0.vote.title)" }.joined(separator: "; "))
+        }
+    }
+
+    static func color(_ vote: DevReviewVote) -> Color {
+        if vote.isApproval { return .green }
+        if vote.isChangeRequest { return .orange }
+        return .gray
     }
 }
 

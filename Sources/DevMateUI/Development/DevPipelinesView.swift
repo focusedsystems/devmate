@@ -21,9 +21,15 @@ struct DevPipelinesView: View {
         }
         .task {
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
-                guard !Task.isCancelled else { break }
-                if model.runs.value.contains(where: { !$0.isFinished }) { model.loadRuns(force: true) }
+                if model.usesPipelineRefreshPolicy {
+                    try? await Task.sleep(for: .seconds(5))
+                    guard !Task.isCancelled else { break }
+                    model.refreshRunsIfDue(visible: true)
+                } else {
+                    try? await Task.sleep(for: .seconds(30))
+                    guard !Task.isCancelled else { break }
+                    if model.runs.value.contains(where: { !$0.isFinished }) { model.loadRuns(force: true) }
+                }
             }
         }
         .confirmationDialog("Cancel this run?", isPresented: cancelPresented, titleVisibility: .visible,
@@ -69,7 +75,10 @@ struct DevPipelinesView: View {
         let rows = model.visibleRuns
         return List(selection: $model.selectedRun) {
             ForEach(rows) { run in
-                DevRunRow(run: run, host: model.host(ofRepo: run.repoID), isBusy: model.isBusy(run)).tag(run.id)
+                DevRunRow(run: run, host: model.host(ofRepo: run.repoID), isBusy: model.isBusy(run),
+                          isAwaitingApproval: model.isAwaitingApproval(run))
+                    .tag(run.id)
+                    .onDrag { NSItemProvider(object: model.agentContext(run).text as NSString) }
             }
         }
         .listStyle(.sidebar)
@@ -109,6 +118,7 @@ struct DevRunRow: View {
     let run: DevPipelineRun
     let host: RepoProviderKind
     let isBusy: Bool
+    var isAwaitingApproval = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
@@ -120,7 +130,9 @@ struct DevRunRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(run.pipeline).appFont(.body, weight: .semibold).lineLimit(1)
+                    if let number = run.runNumber { Text("#\(number)").appFont(.caption).monospacedDigit().foregroundStyle(.secondary) }
                     Text(run.title).appFont(.caption).foregroundStyle(.secondary).lineLimit(1).help(run.title)
+                    if isAwaitingApproval { DevPullTag(text: "Approval", color: .orange) }
                 }
                 HStack(spacing: 6) {
                     Text(run.repo).appFont(.caption, design: .monospaced).lineLimit(1)
@@ -131,6 +143,10 @@ struct DevRunRow: View {
                     if let event = run.event {
                         Text("·")
                         Text(event).appFont(.caption).lineLimit(1)
+                    }
+                    if let who = run.triggeredBy {
+                        Text("·")
+                        Text(who).appFont(.caption).lineLimit(1)
                     }
                 }
                 .foregroundStyle(.secondary)

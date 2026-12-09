@@ -48,6 +48,7 @@ struct DevCommitsView: View {
                 Section {
                     ForEach(isExpanded ? group.commits : Array(group.commits.prefix(Self.shownPerRepo))) { commit in
                         DevCommitRow(commit: commit).tag(commit.id)
+                            .onDrag { NSItemProvider(object: model.agentContext(commit).text as NSString) }
                     }
                     if group.commits.count > Self.shownPerRepo, model.search.isEmpty {
                         Button(isExpanded ? "Show fewer" : "Show all \(group.commits.count)") {

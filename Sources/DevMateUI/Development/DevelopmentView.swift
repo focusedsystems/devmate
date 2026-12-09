@@ -34,6 +34,7 @@ public struct DevelopmentView: View {
 
     public var body: some View {
         placed
+            .focusedSceneValue(\.developmentModel, model)
             .onAppear { model.load() }
             .onChange(of: model.segment) { _, segment in model.load(segment) }
             .task { await keepFresh() }
@@ -60,6 +61,7 @@ public struct DevelopmentView: View {
                     }
                 } actions: {
                     if model.segment == .repos { DevelopmentGraphsButton() }
+                    DevInboxButton(model: model)
                     model.slots.toolbar()
                 }
                 pane
@@ -123,6 +125,7 @@ public struct DevelopmentView: View {
         }
         ToolbarItemGroup(placement: .primaryAction) {
             if model.segment == .repos { DevelopmentGraphsButton() }
+            DevInboxButton(model: model)
             model.slots.toolbar()
         }
     }
