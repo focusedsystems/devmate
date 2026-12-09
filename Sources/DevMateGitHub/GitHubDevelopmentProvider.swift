@@ -36,9 +36,10 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
 
     public func commits(in repo: DevRepo) throws -> [DevCommit] {
         let (gh, name) = client(repo)
+        let branch = try? gh.defaultBranch(repo: name)
         return try gh.commits(repo: name).map {
             DevCommit(repoID: repo.id, repo: repo.name, sha: $0.sha, message: $0.message, author: $0.authorName ?? $0.authorLogin,
-                      date: $0.date, url: $0.url)
+                      date: $0.date, url: $0.url, branch: branch)
         }
     }
 

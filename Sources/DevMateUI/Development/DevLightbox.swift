@@ -8,15 +8,20 @@ import SwiftUI
 /// and a link to a pull request or run clicked inside adds to its trail.
 struct DevLightboxHost: ViewModifier {
     @ObservedObject var model: DevelopmentModel
+    /// False where the app hosts the lightbox over its whole window instead.
+    var isEnabled = true
 
     func body(content: Content) -> some View {
-        let isOpen = model.lightbox != nil
+        let isOpen = isEnabled && model.lightbox != nil
         content
             // VoiceOver stays inside the lightbox while it is up.
             .accessibilityHidden(isOpen)
             .overlay {
-                if let history = model.lightbox {
+                if isEnabled, let history = model.lightbox {
                     DevLightboxOverlay(model: model, history: history)
+                        .environment(\.devOpenItem, DevOpenItemAction { [weak model] url in
+                            model?.openInLightbox(url) ?? false
+                        })
                         .transition(.opacity)
                 }
             }

@@ -9,6 +9,7 @@ public struct ProjectsView: View {
     @ObservedObject var model: ProjectsModel
     private let controls: DevMateControlsPlacement
     @State private var newContainer: String?
+    @Environment(\.devMateLightboxInWindow) private var lightboxInWindow
 
     /// The items read themselves again every minute and when the window
     /// becomes key, so the view has no refresh button. `controls: .pane`
@@ -72,6 +73,10 @@ public struct ProjectsView: View {
 
     private var pane: some View {
         VStack(spacing: 0) {
+            if model.showsHostChips {
+                ProjectsHostBar(model: model)
+                Divider()
+            }
             ProjectsErrorBanner(message: $model.actionError)
             MoveFailureBanner(model: model)
             DirectHitBanner(model: model)
@@ -93,11 +98,32 @@ public struct ProjectsView: View {
                 WorkItemDetailView(model: model)
             }
         }
-        .modifier(WorkLightboxHost(model: model))
+        .modifier(WorkLightboxHost(model: model, isEnabled: !lightboxInWindow))
     }
 }
 
 // MARK: - Controls
+
+/// The host chips, when the view reads more than one host: each with its
+/// logo and how many items the open view has there, the same chips Pulls,
+/// Commits and Pipelines lead with.
+struct ProjectsHostBar: View {
+    @ObservedObject var model: ProjectsModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(model.hosts, id: \.name) { host in
+                DevFilterChip(title: host.kind?.chipTitle ?? host.name, count: model.itemCount(host: host.name),
+                              tint: host.kind?.chipTint ?? .accentColor, host: host.kind,
+                              isOn: model.hostFilter == host.name) { model.toggleHost(host.name) }
+                    .help("Only \(host.name) items")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+}
 
 /// The view switch, then what the open view needs, then Filters and New, as
 /// one leading group: Mine, Queries, Recent and Board; the board's source on
@@ -134,9 +160,9 @@ struct ProjectsControls: View {
                 ForEach(IssueGrouping.available(features: model.features), id: \.self) { grouping in
                     Text("By \(grouping.title(vocabulary: words))").tag(BoardSource.group(grouping))
                 }
-                if !model.boards.isEmpty {
+                if !model.visibleBoards.isEmpty {
                     Divider()
-                    ForEach(model.boards) { board in
+                    ForEach(model.visibleBoards) { board in
                         Text(board.title).tag(BoardSource.board(board.id))
                     }
                 }
@@ -146,7 +172,7 @@ struct ProjectsControls: View {
         } label: {
             Label(boardTitle, systemImage: "rectangle.split.3x1")
         }
-        .help(model.boards.isEmpty ? "No boards were found, so this groups the \(words.itemNoun.lowercased())s"
+        .help(model.visibleBoards.isEmpty ? "No boards were found, so this groups the \(words.itemNoun.lowercased())s"
             : "Group the \(words.itemNoun.lowercased())s, or show a board's columns")
     }
 
@@ -472,7 +498,7 @@ struct WorkItemTable: View {
         let noun = model.vocabulary.itemNoun
         if model.isLoading {
             ProgressView("Reading \(noun.lowercased())s…")
-        } else if model.mode == .mine && model.currentPerson == nil {
+        } else if model.mode == .mine && model.currentPeople.isEmpty {
             ContentUnavailableView("Not Signed In", systemImage: "person.crop.circle.badge.questionmark",
                                    description: Text("Mine needs to know who you are on \(model.vocabulary.siteName)."))
         } else {
@@ -491,16 +517,16 @@ struct WorkItemMenuItems: View {
     var body: some View {
         Button("Open") { model.openLightbox(item.id) }
         Button("Open in Browser") { WorkLinks.open(item.url) }
-        if model.canOpenLane {
+        if model.canOpenLane(on: item) {
             Button("Open Lane on This \(model.vocabulary.itemNoun)") { model.openLane(on: item) }
         }
         if model.features.contains(.closeReopen) {
             Divider()
             if item.isOpen {
-                if model.provider.closeReasons.isEmpty {
+                if model.provider.closeReasons(for: item).isEmpty {
                     Button("Close") { model.close(item, reason: nil) }
                 }
-                ForEach(model.provider.closeReasons) { reason in
+                ForEach(model.provider.closeReasons(for: item)) { reason in
                     Button("Close as \(reason.title)") { model.close(item, reason: reason) }
                 }
             } else {
@@ -510,6 +536,7 @@ struct WorkItemMenuItems: View {
         Divider()
         Button("Copy Link") { WorkLinks.copy(item.url, url: item.url) }
         Button("Copy Reference") { WorkLinks.copy(model.provider.reference(for: item)) }
+        DevAgentMenuItems(model.agentContext(item), send: model.onSendToAgent)
     }
 }
 

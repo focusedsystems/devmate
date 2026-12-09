@@ -81,12 +81,21 @@ public final class ProjectsModel: ObservableObject {
     /// Opens a lane. The only thing it receives is a request the safety layer
     /// built, whose prompt is pasted for the person to read and send.
     public var onOpenLane: ((SafeLaneRequest) -> Void)?
+    /// Pastes work items into the app's agent session, never pressing Return.
+    /// Nil hides Send to Agent and Copy for Agent.
+    public var onSendToAgent: DevAgentSend?
 
     @Published public internal(set) var items: [WorkItem] = []
     @Published public private(set) var isLoading = false
     @Published public private(set) var loadedAt: Date?
     @Published public private(set) var loadErrors: [String] = []
     @Published public internal(set) var currentPerson: String?
+    /// Every id the signed-in person goes by, one per host, for Mine.
+    @Published public internal(set) var currentPeople: Set<String> = []
+    /// The one host to show, by name, or nil for every host.
+    @Published public var hostFilter: String? {
+        didSet { defaults.set(hostFilter, forKey: key("host")) }
+    }
 
     @Published public var query: IssueQuery {
         didSet {
@@ -259,6 +268,7 @@ public final class ProjectsModel: ObservableObject {
             if !old.isEmpty, let id = selectedItemID, commentDrafts[id] == nil { setCommentDraft(old, for: id) }
             defaults.removeObject(forKey: prefix + "commentDraft")
         }
+        hostFilter = defaults.string(forKey: prefix + "host")
         if mode != .board { lastListMode = mode }
     }
 
@@ -290,14 +300,14 @@ public final class ProjectsModel: ObservableObject {
         let base: [WorkItem]
         switch mode {
         case .mine:
-            guard let me = currentPerson else { return [] }
-            base = displayedItems.filter { $0.people.contains { $0.id == me } }
+            guard !currentPeople.isEmpty else { return [] }
+            base = displayedItems.filter(isMine)
         case .queries:
             base = queryItems
         case .recent, .all, .board:
             base = displayedItems
         }
-        return query.apply(base)
+        return query.apply(base.filter(inHostFilter))
     }
 
     public var selectedItem: WorkItem? {
@@ -453,7 +463,10 @@ public final class ProjectsModel: ObservableObject {
         guard currentPerson == nil else { return }
         let provider = provider
         Task {
-            if let person = try? await provider.currentPerson() { currentPerson = person }
+            if let people = try? await provider.currentPeople(), !people.isEmpty {
+                currentPeople = people
+                currentPerson = people.sorted().first
+            }
         }
     }
 
@@ -640,7 +653,7 @@ public final class ProjectsModel: ObservableObject {
             items.insert(summary, at: 0)
             if isLoading { changedDuringLoad.insert(summary.id) }
             if !query.matches(summary) { query = IssueQuery(state: summary.isOpen ? .open : .all) }
-            if mode == .mine, !summary.people.contains(where: { $0.id == currentPerson }) { mode = .recent }
+            if mode == .mine, !isMine(summary) { mode = .recent }
             if mode == .queries { mode = .recent }
             selectedItemID = summary.id
             return true
@@ -652,12 +665,29 @@ public final class ProjectsModel: ObservableObject {
 
     // MARK: Lanes
 
-    public var canOpenLane: Bool { provider.laneProvider != nil && configuration.lanePolicy != nil && onOpenLane != nil }
+    public var canOpenLane: Bool {
+        guard onOpenLane != nil else { return false }
+        if let composite = provider as? CompositeProjectsProvider {
+            return composite.hosts.contains { $0.lanePolicy != nil && $0.provider.laneProvider != nil }
+        }
+        return provider.laneProvider != nil && configuration.lanePolicy != nil
+    }
+
+    /// Whether a lane can open on this item: its host must have a lane
+    /// policy as well as a lane provider.
+    public func canOpenLane(on item: WorkItem) -> Bool {
+        onOpenLane != nil && provider.laneProvider(for: item) != nil && lanePolicy(for: item) != nil
+    }
+
+    func lanePolicy(for item: WorkItem) -> LanePromptPolicy? {
+        if let composite = provider as? CompositeProjectsProvider { return composite.host(for: item.container)?.lanePolicy }
+        return configuration.lanePolicy
+    }
 
     /// Reads the item in full, has the safety layer build the request, and
     /// hands that to the app. The prompt is pasted and never sent.
     public func openLane(on item: WorkItem) {
-        guard let laneProvider = provider.laneProvider, let policy = configuration.lanePolicy,
+        guard let laneProvider = provider.laneProvider(for: item), let policy = lanePolicy(for: item),
               let onOpenLane else { return }
         if let detail, detail.id == item.id, detail.body != nil {
             onOpenLane(LaneSafety.issueRequest(for: detail.untrustedIssue(provider: laneProvider), policy: policy))
@@ -697,7 +727,7 @@ public final class ProjectsModel: ObservableObject {
               let item = displayedItems.first(where: { $0.id == drag.cardID }) else { return false }
         let columns = grouping.columns(for: visible, vocabulary: vocabulary)
         guard let column = columns.first(where: { $0.id == columnID }) else { return false }
-        return grouping.change(moving: item, from: drag.columnKey, to: column.key, closeReason: provider.closeReasons.first,
+        return grouping.change(moving: item, from: drag.columnKey, to: column.key, closeReason: provider.closeReasons(for: item).first,
                                plans: metadata[item.container]?.plans ?? []) != nil
     }
 
@@ -743,7 +773,7 @@ public final class ProjectsModel: ObservableObject {
     func moveItem(_ itemID: String, grouping: IssueGrouping, from: String?, to: String?) {
         guard pendingItems[itemID] == nil, let item = items.first(where: { $0.id == itemID }) else { return }
         let known = metadata[item.container] ?? WorkMetadata()
-        guard let change = grouping.change(moving: item, from: from, to: to, closeReason: provider.closeReasons.first,
+        guard let change = grouping.change(moving: item, from: from, to: to, closeReason: provider.closeReasons(for: item).first,
                                            plans: known.plans) else { return }
         moveFailure = nil
         let optimistic = item.applying(change, metadata: known)
@@ -877,7 +907,10 @@ public final class ProjectsModel: ObservableObject {
 
     func setItemsForTesting(_ rows: [WorkItem]) { items = rows }
     func setBoardForTesting(_ board: WorkBoard) { loadedBoards[board.id] = board }
-    func setPersonForTesting(_ person: String?) { currentPerson = person }
+    func setPersonForTesting(_ person: String?) {
+        currentPerson = person
+        currentPeople = person.map { [$0] } ?? []
+    }
 }
 
 /// The table's sort, kept as a column name and a direction.

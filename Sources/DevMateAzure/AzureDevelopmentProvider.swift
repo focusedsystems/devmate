@@ -52,11 +52,17 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         let (project, name) = try cli.address(of: repo)
         let rows = try cli.decode(AzList<AzCommit>.self, project: project, path: repoPath(name) + "/commits",
                                   query: [("searchCriteria.$top", "30")]).value
+        let branch = (try? repository(name, project: project))?.defaultBranch.map(Self.branchName)
         return rows.map {
             DevCommit(repoID: repo.id, repo: repo.name, sha: $0.commitId, message: $0.comment ?? "",
                       author: $0.author?.name, date: $0.author?.date,
-                      url: cli.webURL(project: project, repo: name, suffix: "commit/\($0.commitId)"))
+                      url: cli.webURL(project: project, repo: name, suffix: "commit/\($0.commitId)"), branch: branch)
         }
+    }
+
+    /// `refs/heads/main` as `main`.
+    static func branchName(_ ref: String) -> String {
+        ref.hasPrefix("refs/heads/") ? String(ref.dropFirst("refs/heads/".count)) : ref
     }
 
     private func repository(_ name: String, project: String) throws -> AzRepository {
