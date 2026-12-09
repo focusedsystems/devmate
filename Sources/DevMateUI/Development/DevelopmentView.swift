@@ -53,9 +53,9 @@ public struct DevelopmentView: View {
                 .toolbar { toolbar }
                 .searchable(text: $model.search, placement: .toolbar, prompt: searchPrompt)
                 .onSubmit(of: .search) { submitSearch() }
-        case .pane:
+        case .pane, .paneWithoutSearch:
             VStack(spacing: 0) {
-                PaneHeader(search: $model.search, prompt: searchPrompt, onSubmit: submitSearch) {
+                PaneHeader(search: controls.showsPaneSearch ? $model.search : nil, prompt: searchPrompt, onSubmit: submitSearch) {
                     if showsNavigation {
                         PaneSegmentPicker(selection: $model.segment, segments: model.segments)
                     }
