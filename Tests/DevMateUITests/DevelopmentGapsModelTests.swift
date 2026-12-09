@@ -12,9 +12,11 @@ private final class GapsProvider: DevelopmentProvider, @unchecked Sendable {
     var discoveredPulls: [DevPullRequest]?
     var discoveredRuns: [DevPipelineRun]?
     var discoveredCommits: [DevCommit]?
+    var discoveryFailure: Error?
+    var kindValue: RepoProviderKind = .github
     var approvals: [Int: [RunApproval]] = [:]
 
-    var kind: RepoProviderKind { .github }
+    var kind: RepoProviderKind { kindValue }
     var capabilities: ProviderCapabilities { [.pullRequests, .commits, .pipelines] }
     var commitSinces: [Date?] { lock.withLock { _commitSinces } }
     func allowsImage(_ url: URL?) -> Bool { false }
@@ -45,9 +47,18 @@ private final class GapsProvider: DevelopmentProvider, @unchecked Sendable {
 
     func checkOut(_ request: SafeLaneRequest, in repo: DevRepo) throws -> URL { throw NSError(domain: "example", code: 1) }
 
-    func discoverPulls() async throws -> [DevPullRequest]? { discoveredPulls }
-    func discoverRuns() async throws -> [DevPipelineRun]? { discoveredRuns }
-    func discoverCommits(since date: Date?) async throws -> [DevCommit]? { discoveredCommits }
+    func discoverPulls() async throws -> [DevPullRequest]? {
+        if let discoveryFailure { throw discoveryFailure }
+        return discoveredPulls
+    }
+    func discoverRuns() async throws -> [DevPipelineRun]? {
+        if let discoveryFailure { throw discoveryFailure }
+        return discoveredRuns
+    }
+    func discoverCommits(since date: Date?) async throws -> [DevCommit]? {
+        if let discoveryFailure { throw discoveryFailure }
+        return discoveredCommits
+    }
     func pendingApprovals(for runs: [DevPipelineRun], in repo: DevRepo) async throws -> [Int: [RunApproval]] { approvals }
 }
 
@@ -101,6 +112,19 @@ final class DevelopmentGapsModelTests: XCTestCase {
         )
         return DevelopmentModel(provider: provider, source: source, defaults: defaults, home: root, notifications: inbox)
     }
+
+    private func model(_ providers: [GapsProvider]) -> DevelopmentModel {
+        let repos = [DevRepo(id: "example/one", name: "one", path: root.path, remote: "example/one", provider: .github)]
+        let source = RegistryRepoSource(
+            bundleID: "com.example.devmate-gaps",
+            fallback: RepoCatalog(sections: [RepoSection(name: "Apps", repos: repos)]),
+            directory: root.appendingPathComponent("registry", isDirectory: true),
+            lastGoodFile: root.appendingPathComponent("cache/last-good.json")
+        )
+        return DevelopmentModel(providers: providers, source: source, defaults: defaults, home: root)
+    }
+
+    private struct Unreachable: LocalizedError { var errorDescription: String? { "host unreachable" } }
 
     private func wait(_ condition: @MainActor () -> Bool) async {
         for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
@@ -252,6 +276,28 @@ final class DevelopmentGapsModelTests: XCTestCase {
         XCTAssertEqual(standIn.provider, .github)
         XCTAssertEqual(development.repoEntries(development.allPulls.map(\.repoID)).map(\.repo.id).sorted(),
                        ["example/one", "link:example/elsewhere"])
+    }
+
+    func testAFailingDiscoverySourceKeepsTheOtherRowsAndIsNamed() async {
+        let github = GapsProvider()
+        github.pulls = [pull(1)]
+        github.discoveredPulls = [pull(9, repo: "elsewhere", id: "link:example/elsewhere")]
+        let azure = GapsProvider()
+        azure.kindValue = .azureDevOps
+        azure.discoveryFailure = Unreachable()
+        let development = model([github, azure])
+        await development.loadAll(force: true)
+        XCTAssertEqual(Set(development.allPulls.map(\.id)), ["example/one#1", "link:example/elsewhere#9"])
+        XCTAssertEqual(development.pulls.errors, ["\(RepoProviderKind.azureDevOps.chipTitle): host unreachable"])
+        XCTAssertFalse(development.pulls.failedEntirely)
+        XCTAssertEqual(development.runs.errors, development.pulls.errors)
+        XCTAssertEqual(development.commits.errors, development.pulls.errors)
+
+        azure.discoveryFailure = nil
+        await development.loadAll(force: true)
+        XCTAssertTrue(development.pulls.errors.isEmpty)
+        XCTAssertTrue(development.runs.errors.isEmpty)
+        XCTAssertTrue(development.commits.errors.isEmpty)
     }
 
     func testAHostWithoutDiscoveryReadsOnlyTheRegistry() async {

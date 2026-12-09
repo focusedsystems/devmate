@@ -230,6 +230,9 @@ public final class DevelopmentModel: ObservableObject {
     /// the same way each time.
     public var usesPipelineRefreshPolicy = false
     var pipelineRefresh = PipelineRefreshPolicy()
+    /// What the last Pipelines discovery failed with. A read that skips
+    /// discovery keeps showing these until a discovery succeeds.
+    var runDiscoveryErrors: [String] = []
     /// Repositories rows named that the registry does not list, by id.
     var standIns: [String: DevRepo] = [:]
     /// Pull requests dropped right after an action, until the host agrees.
@@ -637,7 +640,8 @@ public final class DevelopmentModel: ObservableObject {
             }) { provider, repo in try provider.runs(in: repo) }
             let extra = discovering
                 ? await discover(repository: { ($0.repoID, $0.repo) }) { try await $0.discoverRuns() }
-                : (rows: [DevPipelineRun](), errors: [String](), succeeded: 0)
+                : (rows: [DevPipelineRun](), errors: runDiscoveryErrors, succeeded: 0)
+            if discovering { runDiscoveryErrors = extra.errors }
             let known = Set(found.rows.map(\.id))
             var sorted = newest(found.rows + extra.rows.filter { !known.contains($0.id) })
             let errors = (found.errors + extra.errors).sorted()
