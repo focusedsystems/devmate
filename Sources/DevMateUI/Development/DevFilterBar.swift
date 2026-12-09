@@ -6,6 +6,7 @@ import SwiftUI
 public enum DevLightboxItem: Hashable, Sendable {
     case pull(DevPullRequest)
     case run(DevPipelineRun)
+    case commit(DevCommit)
     case address(DevItemAddress, host: RepoProviderKind)
 }
 

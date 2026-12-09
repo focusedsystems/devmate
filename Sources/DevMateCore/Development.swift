@@ -287,6 +287,16 @@ public protocol DevelopmentProvider: Sendable {
     func item(at address: DevItemAddress, in repo: DevRepo) throws -> DevLinkedItem
     /// Who is signed in, for the Mine filter. Nil when the host cannot say.
     func viewer() throws -> DevViewer?
+    /// The unified diff one commit made, for the commit view. Nil when the
+    /// host could not produce it, such as a commit too large to diff. The
+    /// default throws `CommitDiffUnsupported`.
+    func commitDiff(of commit: DevCommit, in repo: DevRepo) throws -> String?
+}
+
+/// What a provider that cannot show one commit's changes throws.
+public struct CommitDiffUnsupported: LocalizedError, Sendable {
+    public init() {}
+    public var errorDescription: String? { "This host cannot show a commit's changes here." }
 }
 
 /// What a provider without merged pull request lookup throws. An empty set
@@ -300,4 +310,5 @@ public extension DevelopmentProvider {
     func mergedHeads(in repo: DevRepo, base: String) throws -> Set<String> { throw MergedHeadsUnsupported() }
     func runDetail(for run: DevPipelineRun, in repo: DevRepo) -> (any RunDetailProvider)? { nil }
     func viewer() throws -> DevViewer? { nil }
+    func commitDiff(of commit: DevCommit, in repo: DevRepo) throws -> String? { throw CommitDiffUnsupported() }
 }

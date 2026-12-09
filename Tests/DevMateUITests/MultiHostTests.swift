@@ -164,6 +164,28 @@ final class MultiHostTests: XCTestCase {
         XCTAssertTrue(development.visiblePulls.contains { $0.id == first.id }, "filters that hide it are cleared")
     }
 
+    func testCommitsGroupUnderTheirRepositoryWithinTheChosenHost() async {
+        let development = model()
+        development.loadCommits(force: true)
+        await wait { development.commits.loadedAt != nil }
+        XCTAssertEqual(Set(development.visibleCommitGroups.map(\.repoID)), ["gh-mine", "gh-other", "az-other"])
+        development.toggleHost(.github)
+        XCTAssertEqual(Set(development.visibleCommitGroups.map(\.repoID)), ["gh-mine", "gh-other"])
+        XCTAssertEqual(development.commitCount(host: .azureDevOps), 1)
+    }
+
+    func testACommitOpensInTheLightboxAndInItsList() async {
+        let development = model()
+        development.loadCommits(force: true)
+        await wait { development.commits.loadedAt != nil }
+        let commit = development.commits.value[0]
+        development.openLightbox(.commit(commit))
+        XCTAssertEqual(development.lightboxTitle(.commit(commit)), "\(commit.repo) abc1234")
+        development.showInList(.commit(commit))
+        XCTAssertEqual(development.segment, .commits)
+        XCTAssertEqual(development.selectedCommit, commit.id)
+    }
+
     func testAnAddressWithAnOrganisationIsOnAzureDevOps() {
         let address = DevItemAddress(kind: .pull, remote: "Example/c-other", item: "1", organization: "https://example.invalid/org")
         XCTAssertEqual(DevelopmentModel.host(of: address, among: [.github, .azureDevOps]), .azureDevOps)

@@ -280,6 +280,21 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         return result.output
     }
 
+    public func commitDiff(of commit: DevCommit, in repo: DevRepo) throws -> String? {
+        try require(commit.repoID, in: repo)
+        return Self.localCommitDiff(in: repo, sha: commit.sha).map { String($0.prefix(Self.textLimit)) }
+    }
+
+    /// One commit's diff from the local clone, since the API has none. Nil when
+    /// the clone is missing or does not have the commit.
+    static func localCommitDiff(in repo: DevRepo, sha: String) -> String? {
+        let folder = folder(of: repo)
+        guard fetch(sha, in: folder),
+              let result = git(folder, ["show", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", sha],
+                               timeout: 60), result.status == 0 else { return nil }
+        return result.output
+    }
+
     /// File modes at a commit, from the local clone.
     static func localTree(in repo: DevRepo, head: String) -> GitTree {
         let folder = folder(of: repo)

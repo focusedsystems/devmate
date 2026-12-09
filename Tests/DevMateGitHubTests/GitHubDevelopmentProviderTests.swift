@@ -7,6 +7,11 @@ final class GitHubDevelopmentProviderTests: XCTestCase {
         DevRepo(id: "example/widget", name: "widget", path: "/tmp/widget", remote: remote, provider: .github)
     }
 
+    func testACommitsDiffIsAskedForByItsExactHash() {
+        XCTAssertEqual(GitHubDevelopmentProvider.commitDiffArguments(slug: "example/widget", sha: "abc1234"),
+                       ["api", "-H", "Accept: application/vnd.github.diff", "repos/example/widget/commits/abc1234"])
+    }
+
     func testAddressComesFromTheRemote() {
         let cases: [(String?, String, String)] = [
             ("example/app", "example", "app"),

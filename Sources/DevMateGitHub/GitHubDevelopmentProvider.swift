@@ -216,6 +216,21 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
 
     static let detailAttempts = 3
 
+    public func commitDiff(of commit: DevCommit, in repo: DevRepo) throws -> String? {
+        try require(commit.repoID, in: repo)
+        let (gh, name) = client(repo)
+        // GitHub refuses a diff past its size limit; the commit still shows.
+        guard let text = try? gh.run(Self.commitDiffArguments(slug: gh.slug(name), sha: commit.sha), timeout: 60) else {
+            return nil
+        }
+        return String(text.prefix(Self.textLimit))
+    }
+
+    /// The diff of one exact commit.
+    static func commitDiffArguments(slug: String, sha: String) -> [String] {
+        ["api", "-H", "Accept: application/vnd.github.diff", "repos/\(slug)/commits/\(sha)"]
+    }
+
     /// The diff between two exact commits.
     static func compareArguments(slug: String, base: String, head: String) -> [String] {
         ["api", "-H", "Accept: application/vnd.github.diff", "repos/\(slug)/compare/\(base)...\(head)"]
