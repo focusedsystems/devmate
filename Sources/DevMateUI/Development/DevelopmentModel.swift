@@ -983,6 +983,29 @@ public final class DevelopmentModel: ObservableObject {
 
     public func isBusy(_ run: DevPipelineRun) -> Bool { busyRuns.contains(run.id) }
 
+    // MARK: Commits
+
+    /// One commit's diff, with any withheld path taken out. Nil when the host
+    /// could not produce it.
+    func diff(of commit: DevCommit) async throws -> (text: String, withheldFiles: Int, isWithheld: Bool)? {
+        let repo = try resolve(commit.repoID)
+        let provider = provider(for: repo)
+        guard let text = try await Self.offMainThrowing({ try provider.commitDiff(of: commit, in: repo) }) else { return nil }
+        let filtered = WithheldDiff.filter(text, withheld: repos.slots.withheld)
+        return (filtered.text, filtered.removedFiles, filtered.isWithheldEntirely)
+    }
+
+    /// Visible commits under their repository, the most recently changed first.
+    var visibleCommitGroups: [(repoID: String, repo: String, commits: [DevCommit])] {
+        var order: [String] = []
+        var groups: [String: [DevCommit]] = [:]
+        for commit in visibleCommits {
+            if groups[commit.repoID] == nil { order.append(commit.repoID) }
+            groups[commit.repoID, default: []].append(commit)
+        }
+        return order.map { id in (id, groups[id]?.first?.repo ?? id, groups[id] ?? []) }
+    }
+
     // MARK: Pull requests
 
     func detail(of pull: DevPullRequest) async throws -> DevPullDetail {
@@ -1100,6 +1123,11 @@ extension DevelopmentModel {
             runFilter = nil
             if !runs.value.contains(where: { $0.id == run.id }) { linked = .run(run) }
             selectedRun = run.id
+        case .commit(let commit):
+            segment = .commits
+            reveal(repoID: commit.repoID)
+            if !commits.value.contains(where: { $0.id == commit.id }) { linked = .commit(commit) }
+            selectedCommit = commit.id
         case .address(let address, let host):
             openLink(address, host: host)
         }
@@ -1111,8 +1139,7 @@ extension DevelopmentModel {
         search = ""
     }
 
-    /// Reads the one item an address names, for the lightbox. A commit has
-    /// no view of its own here, so the caller offers its page instead.
+    /// Reads the one item an address names, for the lightbox.
     func readLightboxItem(_ address: DevItemAddress, host: RepoProviderKind) async -> Result<DevLinkedItem, Error> {
         let repo = repo(for: address, host: host)
         let provider = provider(for: repo)
@@ -1126,6 +1153,7 @@ extension DevelopmentModel {
         switch item {
         case .pull(let pull): return "#\(pull.number) \(pull.title)"
         case .run(let run): return "\(run.pipeline) \(run.title)"
+        case .commit(let commit): return "\(commit.repo) \(commit.shortSHA)"
         case .address(let address, _): return "\(address.repoName) \(address.title)"
         }
     }
@@ -1134,12 +1162,7 @@ extension DevelopmentModel {
     /// opens in the lightbox. False leaves the link to the browser.
     func openInLightbox(_ url: URL) -> Bool {
         guard let parse = slots.itemAddress, let (address, host) = parse(url), hosts.contains(host) else { return false }
-        switch address.kind {
-        case .pull, .run:
-            openLightbox(.address(address, host: host))
-            return true
-        case .commit:
-            return false
-        }
+        openLightbox(.address(address, host: host))
+        return true
     }
 }

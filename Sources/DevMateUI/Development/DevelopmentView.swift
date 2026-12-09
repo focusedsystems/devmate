@@ -250,130 +250,79 @@ struct DevLogTextView: NSViewRepresentable {
     }
 }
 
-// MARK: - Commits
-
-/// Recent commits on each repository's default branch, newest first.
-struct DevCommitsView: View {
-    @ObservedObject var model: DevelopmentModel
-
-    var body: some View {
-        VStack(spacing: 0) {
-            filterBar
-            Divider()
-            table
-        }
-    }
-
-    /// The hosts, the repository menu and when the list was read, as in Pulls
-    /// and Pipelines.
-    private var filterBar: some View {
-        HStack(spacing: 6) {
-            DevHostChips(model: model) { model.commitCount(host: $0) }
-            DevRepoFilterMenu(selection: $model.repoFilter, entries: model.repoEntries(model.commits.value.map(\.repoID)),
-                              hosts: model.hosts)
-            Spacer(minLength: 0)
-            DevCheckedLabel(loadedAt: model.commits.loadedAt, isLoading: model.commits.isLoading)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-    }
-
-    private var table: some View {
-        let rows = model.visibleCommits
-        return Table(rows, selection: $model.selectedCommit) {
-            TableColumn("Repository") { (commit: DevCommit) in
-                Text(commit.repo).appFont(.body).foregroundStyle(.secondary)
-            }
-            .width(min: 90, ideal: 120)
-            TableColumn("Commit") { (commit: DevCommit) in
-                Text(commit.shortSHA).appFont(.body, design: .monospaced)
-            }
-            .width(min: 60, ideal: 70)
-            TableColumn("Message") { (commit: DevCommit) in
-                Text(commit.subject).appFont(.body).lineLimit(1).help(commit.message)
-            }
-            .width(min: 200, ideal: 420)
-            TableColumn("Author") { (commit: DevCommit) in
-                Text(commit.author ?? "").appFont(.body).lineLimit(1)
-            }
-            .width(min: 90, ideal: 140)
-            TableColumn("Date") { (commit: DevCommit) in
-                Text(DevWeb.relative(commit.date)).appFont(.body).foregroundStyle(.secondary)
-                    .help(commit.date?.formatted() ?? "")
-            }
-            .width(min: 60, ideal: 90)
-        }
-        .contextMenu(forSelectionType: DevCommit.ID.self) { ids in
-            if let commit = rows.first(where: { ids.contains($0.id) }) {
-                Button("Open in Browser") { DevWeb.open(commit.url) }
-                Button("Copy SHA") { DevWeb.copy(commit.sha) }
-                Button("Copy Link") { DevWeb.copy(commit.url) }
-            }
-        } primaryAction: { ids in
-            if let commit = rows.first(where: { ids.contains($0.id) }) { DevWeb.open(commit.url) }
-        }
-        .onCopyCommand {
-            guard let commit = model.commit else { return [] }
-            return [NSItemProvider(object: "\(commit.shortSHA) \(commit.subject)" as NSString)]
-        }
-        .overlay { if rows.isEmpty { emptyState } }
-        .overlay(alignment: .bottomTrailing) {
-            DevLoadFooter(isLoading: model.commits.isLoading, loadedAt: model.commits.loadedAt,
-                          errors: model.commits.errors, count: "\(rows.count) commits")
-        }
-    }
-
-    @ViewBuilder
-    private var emptyState: some View {
-        if model.commits.isLoading {
-            ProgressView("Reading commits…")
-        } else if model.commits.failedEntirely {
-            DevReadFailure(what: "Commits", errors: model.commits.errors) { model.load(.commits, force: true) }
-        } else {
-            ContentUnavailableView("No Commits", systemImage: "point.3.connected.trianglepath.dotted",
-                                   description: Text(model.search.isEmpty ? "Nothing read yet." : "Nothing matches the filter."))
-        }
-    }
-}
-
 // MARK: - Skills
 
-/// The agent skills in each repository and in the person's own folder, beside
-/// the selected one's SKILL.md.
+/// The agent skills in each repository and in the person's own folder,
+/// grouped by where they come from, beside the selected one's SKILL.md.
 struct DevSkillsView: View {
     @ObservedObject var model: DevelopmentModel
-    @AppStorage("devmate.development.skillsFraction") private var fraction = 0.5
+    @AppStorage("devmate.development.skillsFraction") private var fraction = 0.42
 
     var body: some View {
         DetailSplitView(fraction: $fraction, showsDetail: model.skill != nil, minLeading: 320, minTrailing: 320) {
-            list
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Text("\(model.visibleSkills.count) skills").monospacedDigit()
+                    Spacer(minLength: 0)
+                    DevCheckedLabel(loadedAt: model.skills.loadedAt, isLoading: model.skills.isLoading)
+                }
+                .appFont(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                Divider()
+                list
+            }
         } trailing: {
             if let skill = model.skill { DevSkillDetail(skill: skill, provider: model.provider) }
         }
     }
 
+    /// Repositories' skills under each repository's name, the person's own last.
+    private var groups: [(source: String, skills: [SkillCatalog.Skill])] {
+        var order: [String] = []
+        var found: [String: [SkillCatalog.Skill]] = [:]
+        for skill in model.visibleSkills {
+            if found[skill.source] == nil { order.append(skill.source) }
+            found[skill.source, default: []].append(skill)
+        }
+        let sorted = order.sorted { lhs, rhs in
+            if (lhs == SkillCatalog.userSource) != (rhs == SkillCatalog.userSource) { return rhs == SkillCatalog.userSource }
+            return lhs.localizedStandardCompare(rhs) == .orderedAscending
+        }
+        return sorted.map { ($0, (found[$0] ?? []).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) }
+    }
+
     private var list: some View {
         let rows = model.visibleSkills
-        return Table(rows, selection: $model.selectedSkill) {
-            TableColumn("Name") { (skill: SkillCatalog.Skill) in
-                Text(skill.name).appFont(.body, weight: .medium).lineLimit(1)
+        return List(selection: $model.selectedSkill) {
+            ForEach(groups, id: \.source) { group in
+                Section {
+                    ForEach(group.skills) { skill in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(skill.name).appFont(.body, weight: .medium)
+                            if !skill.description.isEmpty {
+                                Text(skill.description).appFont(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                        .tag(skill.id)
+                    }
+                } header: {
+                    Text(group.source == SkillCatalog.userSource ? "This Mac" : group.source)
+                        .appFont(.caption, weight: .semibold)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .width(min: 120, ideal: 170)
-            TableColumn("Description") { (skill: SkillCatalog.Skill) in
-                Text(skill.description).appFont(.body).lineLimit(2).help(skill.description)
-            }
-            .width(min: 180, ideal: 360)
-            TableColumn("Repository") { (skill: SkillCatalog.Skill) in
-                Text(skill.source).appFont(.body).foregroundStyle(.secondary).help(skill.location)
-            }
-            .width(min: 80, ideal: 110)
         }
+        .listStyle(.inset)
         .contextMenu(forSelectionType: SkillCatalog.Skill.ID.self) { ids in
             if let skill = rows.first(where: { ids.contains($0.id) }) {
                 Button("Open SKILL.md") { GitFilesPanel.openInTextEditor(skill.file) }
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([skill.file]) }
                 Divider()
                 Button("Copy Path") { DevWeb.copy(skill.file.path) }
+                Button("Copy Command (/\(skill.name))") { DevWeb.copy("/" + skill.name) }
             }
         } primaryAction: { ids in
             if let skill = rows.first(where: { ids.contains($0.id) }) { GitFilesPanel.openInTextEditor(skill.file) }
@@ -388,36 +337,47 @@ struct DevSkillsView: View {
                                        description: Text("No SKILL.md in the repositories' .claude/skills or .agents/skills, or in ~/.claude/skills."))
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            DevLoadFooter(isLoading: model.skills.isLoading, loadedAt: model.skills.loadedAt, errors: [],
-                          count: "\(rows.count) skills")
-        }
     }
 }
 
+/// One skill: its name and where it comes from, its path and summary, how to
+/// call it, then its SKILL.md.
 private struct DevSkillDetail: View {
     let skill: SkillCatalog.Skill
     let provider: any DevelopmentProvider
     @State private var text = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
                     Text(skill.name).appFont(.title3, weight: .semibold)
-                    Text("\(skill.source) · \(skill.location)").appFont(.caption).foregroundStyle(.secondary)
+                    Text(skill.source == SkillCatalog.userSource ? "Skill · this Mac" : "Skill · \(skill.source)")
+                        .appFont(.caption, weight: .medium)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                    Spacer()
+                    Button("Open") { GitFilesPanel.openInTextEditor(skill.file) }
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([skill.file]) }
                 }
-                Spacer()
-                Button("Open") { GitFilesPanel.openInTextEditor(skill.file) }
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([skill.file]) }
-            }
-            .padding(12)
-            Divider()
-            ScrollView {
+                Text(skill.location)
+                    .appFont(.caption, design: .monospaced)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                if !skill.description.isEmpty {
+                    Text(skill.description).appFont(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: "terminal").foregroundStyle(.secondary)
+                    Text("In an agent session: /\(skill.name)").appFont(.callout, design: .monospaced).textSelection(.enabled)
+                }
+                Divider()
                 DevMarkdown(content: text, provider: provider, emptyText: "SKILL.md is empty.")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
+                    .frame(maxWidth: 900, alignment: .leading)
             }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: skill.id) {
             let file = skill.file

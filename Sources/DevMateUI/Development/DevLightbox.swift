@@ -165,18 +165,29 @@ private struct DevLightboxOverlay: View {
     private var isRun: Bool {
         switch current {
         case .run: true
-        case .pull: false
+        case .pull, .commit: false
         case .address(let address, _): address.kind == .run
         }
     }
 
-    private var homeTitle: String { isRun ? "Pipelines" : "Pulls" }
-    private var homeSymbol: String { isRun ? "play.circle" : "arrow.triangle.pull" }
+    private var isCommit: Bool {
+        switch current {
+        case .commit: true
+        case .pull, .run: false
+        case .address(let address, _): address.kind == .commit
+        }
+    }
+
+    private var homeTitle: String { isRun ? "Pipelines" : isCommit ? "Commits" : "Pulls" }
+    private var homeSymbol: String {
+        isRun ? "play.circle" : isCommit ? "point.topleft.down.to.point.bottomright.curvepath" : "arrow.triangle.pull"
+    }
 
     static func symbol(for item: DevLightboxItem) -> String {
         switch item {
         case .pull: return "arrow.triangle.pull"
         case .run: return "play.circle"
+        case .commit: return "point.topleft.down.to.point.bottomright.curvepath"
         case .address(let address, _):
             switch address.kind {
             case .pull: return "arrow.triangle.pull"
@@ -200,6 +211,8 @@ private struct DevLightboxDestination: View {
             DevPullDetailView(model: model, pull: pull)
         case .run(let run):
             DevRunDetailPane(model: model, run: run)
+        case .commit(let commit):
+            DevCommitDetailView(model: model, commit: commit)
         case .address(let address, let host):
             Group {
                 if let problem {
@@ -225,9 +238,7 @@ private struct DevLightboxDestination: View {
         switch await model.readLightboxItem(address, host: host) {
         case .success(.pull(let pull)): model.lightbox?.replaceCurrent(with: .pull(pull))
         case .success(.run(let run)): model.lightbox?.replaceCurrent(with: .run(run))
-        case .success(.commit(let commit)):
-            problem = "Commits open in the browser."
-            DevWeb.open(commit.url)
+        case .success(.commit(let commit)): model.lightbox?.replaceCurrent(with: .commit(commit))
         case .failure(let error):
             problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
