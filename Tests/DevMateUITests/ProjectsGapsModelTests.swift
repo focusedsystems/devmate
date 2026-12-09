@@ -275,4 +275,9 @@ final class ProjectsGapsModelTests: XCTestCase {
         let lists = model.topLists()
         XCTAssertTrue(lists.allSatisfy { $0.total >= $0.items.count })
     }
+
+    func testImageAddressesComeOutOfDescriptionHTML() {
+        let html = "<p><img src=\"https://example.com/a.png?x=1&amp;y=2\"><img src='javascript:alert(1)'><img src=\"https://example.com/a.png?x=1&amp;y=2\"></p>"
+        XCTAssertEqual(WorkHTML.imageURLs(in: html).map(\.absoluteString), ["https://example.com/a.png?x=1&y=2"])
+    }
 }

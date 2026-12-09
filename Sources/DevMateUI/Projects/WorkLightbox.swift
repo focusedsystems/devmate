@@ -184,7 +184,7 @@ struct WorkItemLightboxDetail: View {
         if let item = model.lightboxItem(id) {
             let parts = WorkItemParts(model: model, item: item, links: model.lightboxLinks[id] ?? [],
                                       isFull: model.isLightboxFull(id), isLoading: model.lightboxLoading.contains(id),
-                                      error: model.lightboxErrors[id])
+                                      error: model.lightboxErrors[id], relations: model.lightboxRelations[id] ?? [])
             VStack(spacing: 0) {
                 header(item, parts: parts)
                 Divider()
@@ -199,11 +199,17 @@ struct WorkItemLightboxDetail: View {
                         }
                         Text(parts.subtitle).devFont(.caption).foregroundStyle(.secondary)
                         parts.errorLine
+                        parts.breadcrumb
                         Divider()
                         if !parts.isFull && parts.isLoading {
                             ProgressView("Reading the \(words.itemNoun.lowercased())…").frame(maxWidth: .infinity)
+                        } else if model.editingAllFields {
+                            EditAllFieldsView(model: model, item: item)
                         } else {
                             WorkMarkdown(content: item.body ?? "", provider: model.provider)
+                            parts.descriptionImages
+                            parts.developmentSection
+                            parts.relationsSection
                         }
                     }
                 } discussion: {
@@ -274,8 +280,19 @@ struct WorkItemLightboxDetail: View {
                   systemImage: "person.crop.circle")
                 .foregroundStyle(item.people.isEmpty ? .secondary : .primary)
                 .accessibilityLabel("\(words.person) \(item.people.isEmpty ? "nobody" : item.people.map(\.display).joined(separator: ", "))")
+            if let priority = item.priority {
+                Label("Priority \(priority)", systemImage: "flag").foregroundStyle(.secondary)
+            }
+            if let area = item.area {
+                Label(area.split(separator: "\\").last.map(String.init) ?? area, systemImage: "square.stack.3d.up")
+                    .foregroundStyle(.secondary).help(area)
+            }
             if let plan = item.plan {
                 Label(plan.title, systemImage: "calendar.badge.clock").foregroundStyle(.secondary)
+            }
+            if let due = item.dueDate {
+                Label("Due \(due.formatted(date: .abbreviated, time: .omitted))", systemImage: "calendar")
+                    .foregroundStyle(due < Date() && item.isOpen ? Color.red : Color.secondary)
             }
             ForEach(item.tags) { TagChip(tag: $0) }
             if let created = item.createdAt {

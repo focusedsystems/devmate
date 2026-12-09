@@ -253,7 +253,8 @@ public struct AzureProjectsProvider: ProjectsProvider {
         let project = item.container, number = item.number
         let text = AzureJSON.text(["text": body])
         try await off { cli in
-            try cli.request(method: "POST", project: project, path: "wit/workItems/\(number)/comments", body: text,
+            try cli.request(method: "POST", project: project, path: "wit/workItems/\(number)/comments",
+                            query: AzureCommentFormat.query(for: body), body: text,
                             contentType: "application/json", apiVersion: "7.1-preview.4")
         }
     }
@@ -475,5 +476,13 @@ public struct AzureProjectsProvider: ProjectsProvider {
             let ids = result.ids
             return try Self.read(ids, project: project, fields: Self.listFields, workflow: workflow, cli: cli)
         }
+    }
+}
+
+/// A comment with a mention is HTML, so the service renders the mention as a
+/// link to the person instead of showing the markup.
+enum AzureCommentFormat {
+    static func query(for body: String) -> [(String, String)] {
+        body.contains("data-vss-mention") ? [("format", "html")] : []
     }
 }

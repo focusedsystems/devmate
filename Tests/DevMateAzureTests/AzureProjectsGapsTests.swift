@@ -219,3 +219,11 @@ import Testing
         #expect(await answer("https://devops.example.com/b") != nil)
     }
 }
+
+@Suite("Azure comment format")
+struct AzureCommentFormatTests {
+    @Test func mentionsAreSentAsHTML() {
+        #expect(AzureCommentFormat.query(for: "<a href=\"#\" data-vss-mention=\"version:2.0,abc\">@A</a> hi").first?.1 == "html")
+        #expect(AzureCommentFormat.query(for: "plain").isEmpty)
+    }
+}

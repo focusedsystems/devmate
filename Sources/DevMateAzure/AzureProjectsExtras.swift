@@ -317,7 +317,7 @@ extension AzureProjectsProvider {
         let text = AzureJSON.text(["text": body])
         try await off { cli in
             try cli.request(method: "PATCH", project: project, path: "wit/workItems/\(number)/comments/\(comment.id)",
-                            body: text, contentType: "application/json", apiVersion: "7.1-preview.4")
+                            query: AzureCommentFormat.query(for: body), body: text, contentType: "application/json", apiVersion: "7.1-preview.4")
         }
     }
 
