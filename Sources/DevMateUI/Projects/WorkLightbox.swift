@@ -8,14 +8,16 @@ import SwiftUI
 /// double-click on a row opens it.
 struct WorkLightboxHost: ViewModifier {
     @ObservedObject var model: ProjectsModel
+    /// False where the app hosts the lightbox over its whole window instead.
+    var isEnabled = true
 
     func body(content: Content) -> some View {
-        let isOpen = model.lightbox != nil
+        let isOpen = isEnabled && model.lightbox != nil
         content
             // VoiceOver stays inside the lightbox while it is up.
             .accessibilityHidden(isOpen)
             .overlay {
-                if let history = model.lightbox {
+                if isEnabled, let history = model.lightbox {
                     WorkLightboxOverlay(model: model, history: history)
                         .transition(.opacity)
                 }
@@ -239,6 +241,7 @@ struct WorkItemLightboxDetail: View {
             Spacer()
             if model.isWorking || model.lightboxLoading.contains(id) { ProgressView().controlSize(.small) }
             parts.laneButton
+            DevAgentButton(context: model.agentContext(item), send: model.onSendToAgent)
             Button {
                 WorkLinks.copy(item.url, url: item.url)
             } label: {

@@ -50,6 +50,13 @@ public struct GitHubCLI: Sendable {
 
     // MARK: Development
 
+    /// A repository's default branch.
+    public func defaultBranch(repo: String) throws -> String? {
+        let name = try run(["api", "repos/\(slug(repo))", "--jq", ".default_branch"], timeout: Self.itemTimeout)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
     public func commits(repo: String, limit: Int = 30) throws -> [GitHubCommit] {
         let rows = try decode([RESTCommit].self, ["api", "repos/\(slug(repo))/commits?per_page=\(limit)"])
         return rows.map {

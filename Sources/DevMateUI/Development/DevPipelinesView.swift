@@ -171,9 +171,10 @@ struct DevRunMenuItems: View {
         Divider()
         Button("Copy Log") { model.copyLog(of: run) }
         if model.slots.sendRunToAgent != nil {
-            Button("Send to Agent") { model.sendToAgent(run) }
+            Button("Send Report to Agent") { model.sendToAgent(run) }
         }
         Button("Copy Link") { DevWeb.copy(run.url) }
+        DevAgentMenuItems(model.agentContext(run), send: model.slots.sendToAgent)
     }
 }
 
@@ -245,6 +246,7 @@ struct DevRunDetailPane: View {
                     .disabled(model.isBusy(run))
                     .help("Stop this run")
             }
+            DevAgentButton(context: model.agentContext(run), send: model.slots.sendToAgent)
             Button { model.copyLog(of: run) } label: { Label("Copy Log", systemImage: "doc.on.doc") }
                 .help("Copy the log with the run's details")
             Button { DevWeb.open(run.url) } label: { Label("Open in Browser", systemImage: "globe") }

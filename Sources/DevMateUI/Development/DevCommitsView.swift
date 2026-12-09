@@ -70,6 +70,7 @@ struct DevCommitsView: View {
                 Divider()
                 Button("Copy SHA") { DevWeb.copy(commit.sha) }
                 Button("Copy Link") { DevWeb.copy(commit.url) }
+                DevAgentMenuItems(model.agentContext(commit), send: model.slots.sendToAgent)
             }
         } primaryAction: { ids in
             if let commit = rows.first(where: { ids.contains($0.id) }) { model.openLightbox(.commit(commit)) }
@@ -92,6 +93,9 @@ struct DevCommitsView: View {
                 .frame(width: 3, height: 12)
                 .accessibilityHidden(true)
             Text(repo).appFont(.caption, weight: .semibold, design: .monospaced)
+            if let branch = commits.first?.branch {
+                Text(branch).appFont(.caption, design: .monospaced).foregroundStyle(.secondary)
+            }
             Text("\(commits.count)")
                 .appFont(.caption)
                 .monospacedDigit()
@@ -172,14 +176,17 @@ struct DevCommitDetailView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
-                .appFont(fixed: 15, weight: .semibold)
+            DevHostIcon(model.host(ofRepo: commit.repoID), size: 16)
                 .foregroundStyle(model.host(ofRepo: commit.repoID).chipTint)
                 .accessibilityLabel(model.host(ofRepo: commit.repoID).chipTitle)
             VStack(alignment: .leading, spacing: 2) {
                 Text(commit.subject).appFont(.title3, weight: .semibold).lineLimit(2).textSelection(.enabled)
                 HStack(spacing: 6) {
                     Text(commit.repo).appFont(.caption, design: .monospaced)
+                    if let branch = commit.branch {
+                        Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
+                        Text(branch).appFont(.caption, design: .monospaced)
+                    }
                     Text("·")
                     Text(commit.author ?? "unknown")
                     if let date = commit.date { Text(date.formatted(date: .abbreviated, time: .shortened)) }
@@ -210,6 +217,7 @@ struct DevCommitDetailView: View {
             }
             .help("Copy the full SHA")
             .accessibilityLabel("Copy SHA")
+            DevAgentButton(context: model.agentContext(commit), send: model.slots.sendToAgent)
             Button { DevWeb.copy(commit.url) } label: { Label("Copy Link", systemImage: "link") }
                 .labelStyle(.iconOnly)
                 .help("Copy link")

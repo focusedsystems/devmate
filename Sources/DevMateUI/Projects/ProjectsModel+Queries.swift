@@ -26,7 +26,7 @@ extension ProjectsModel {
     /// The queries list: grouped by container, narrowed by the search and
     /// filters, and ordered by `queryOrder`.
     public var querySections: [WorkQuerySection] {
-        WorkQuerySections.build(queries: queries, results: queryRuns, filter: query, order: queryOrder,
+        WorkQuerySections.build(queries: queries.filter(queryInHostFilter), results: queryRuns, filter: query, order: queryOrder,
                                 ascending: queryOrderAscending)
     }
 

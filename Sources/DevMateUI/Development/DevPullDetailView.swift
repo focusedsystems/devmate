@@ -54,6 +54,21 @@ struct DevPullDetailView: View {
             header
             Divider()
             actions
+                .popover(item: $composer, arrowEdge: .bottom) { kind in
+                    DevPullComposer(title: kind.rawValue,
+                                    hint: kind == .requestChanges ? "Sent as a review requesting changes."
+                                        : "Markdown is rendered by the provider.",
+                                    close: { composer = nil }) { text in
+                        Task {
+                            if kind == .comment {
+                                await run(.comment(text), marker: "comment")
+                            } else if let detail {
+                                await run(.requestChanges(text, headSHA: detail.headSHA, baseRef: detail.baseRef),
+                                          marker: "changes")
+                            }
+                        }
+                    }
+                }
             Divider()
             content
         }
@@ -65,15 +80,6 @@ struct DevPullDetailView: View {
         } message: { item in
             Text(message(for: item))
         }
-        .sheet(item: $composer) { kind in
-            DevPullComposer(title: kind.rawValue, requiresText: true) { text in
-                if kind == .comment {
-                    await run(.comment(text), marker: "comment")
-                } else if let detail {
-                    await run(.requestChanges(text, headSHA: detail.headSHA, baseRef: detail.baseRef), marker: "changes")
-                }
-            }
-        }
     }
 
     private var pendingPresented: Binding<Bool> {
@@ -84,8 +90,7 @@ struct DevPullDetailView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "arrow.triangle.pull")
-                .appFont(fixed: 15, weight: .semibold)
+            DevHostIcon(host, size: 16)
                 .foregroundStyle(host.chipTint)
                 .help(host.chipTitle)
                 .accessibilityLabel(host.chipTitle)
@@ -121,6 +126,7 @@ struct DevPullDetailView: View {
             if let updated = pull.updatedAt {
                 Text("Updated \(DevWeb.relative(updated))").appFont(.caption).foregroundStyle(.secondary).fixedSize()
             }
+            DevAgentButton(context: model.agentContext(pull), send: model.slots.sendToAgent)
             Button { DevWeb.copy("\(pull.title)\n\(pull.url)") } label: { Label("Copy Title and Link", systemImage: "doc.on.doc") }
                 .help("Copy title and link")
             Button { DevWeb.open(pull.url) } label: { Label("Open in Browser", systemImage: "globe") }
@@ -535,39 +541,45 @@ struct DevPullDetailView: View {
     }
 }
 
+/// The text for a comment or a request for changes, in a popover off the
+/// action bar the way FleetMate's is. Sending closes it at once; the action's
+/// button shows it running.
 private struct DevPullComposer: View {
     let title: String
-    let requiresText: Bool
-    let send: (String) async -> Void
-    @Environment(\.dismiss) private var dismiss
+    let hint: String
+    let close: () -> Void
+    let send: (String) -> Void
     @State private var text = ""
-    @State private var isSending = false
+
+    private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(title).appFont(.headline)
             TextEditor(text: $text)
-                .font(.body)
-                .frame(minHeight: 140)
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.secondary.opacity(0.35)))
+                .appFont(.body)
+                .frame(width: 420, height: 140)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.3)))
+                .accessibilityLabel(title)
             HStack {
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Text(hint).appFont(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if isSending { ProgressView().controlSize(.small) }
-                Button("Send") {
-                    Task {
-                        isSending = true
-                        await send(text)
-                        isSending = false
-                        dismiss()
-                    }
+                Button("Cancel") { close() }
+                    .keyboardShortcut(.cancelAction)
+                Button(title) {
+                    let body = text
+                    close()
+                    send(body)
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.borderedProminent)
-                .disabled(isSending || (requiresText && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .disabled(isEmpty)
             }
         }
-        .padding(20)
-        .frame(width: 480)
+        .padding(14)
     }
 }

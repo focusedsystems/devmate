@@ -55,6 +55,7 @@ struct WorkItemDetailView: View {
                 parts.editButton
                 parts.closeControl
                 Spacer(minLength: 0)
+                DevAgentButton(context: model.agentContext(item), send: model.onSendToAgent)
                 Button {
                     model.openLightbox(item.id)
                 } label: {
@@ -117,7 +118,7 @@ struct WorkItemParts {
 
     @ViewBuilder
     var laneButton: some View {
-        if model.canOpenLane {
+        if model.canOpenLane(on: item) {
             Button {
                 model.openLane(on: item)
             } label: {
@@ -141,11 +142,11 @@ struct WorkItemParts {
         if features.contains(.closeReopen) {
             if !item.isOpen {
                 Button("Reopen") { model.reopen(item) }
-            } else if model.provider.closeReasons.isEmpty {
+            } else if model.provider.closeReasons(for: item).isEmpty {
                 Button("Close") { model.close(item, reason: nil) }
             } else {
                 Menu("Close") {
-                    ForEach(model.provider.closeReasons) { reason in
+                    ForEach(model.provider.closeReasons(for: item)) { reason in
                         Button("Close as \(reason.title)") { model.close(item, reason: reason) }
                     }
                 }

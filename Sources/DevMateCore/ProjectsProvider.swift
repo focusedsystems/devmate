@@ -89,6 +89,13 @@ public protocol ProjectsProvider: Sendable {
 
     /// The signed-in person's id, for Mine.
     func currentPerson() async throws -> String?
+    /// Every id the signed-in person goes by, for Mine. A provider over
+    /// several hosts has one per host.
+    func currentPeople() async throws -> Set<String>
+    /// The ways to close this item, first as the default.
+    func closeReasons(for item: WorkItem) -> [WorkCloseReason]
+    /// Set when a lane can open on this item.
+    func laneProvider(for item: WorkItem) -> LaneItemProvider?
     func items(in container: String) async throws -> [WorkItem]
     /// One item in full, with its body and comments.
     func item(container: String, number: Int) async throws -> WorkItem
@@ -120,6 +127,12 @@ extension ProjectsProvider {
     public func allowsImage(_ url: URL?) -> Bool { false }
     public func reference(for item: WorkItem) -> String { item.id }
     public func currentPerson() async throws -> String? { nil }
+    public func currentPeople() async throws -> Set<String> {
+        guard let person = try await currentPerson() else { return [] }
+        return [person]
+    }
+    public func closeReasons(for item: WorkItem) -> [WorkCloseReason] { closeReasons }
+    public func laneProvider(for item: WorkItem) -> LaneItemProvider? { laneProvider }
     public func links(for item: WorkItem) async throws -> [WorkLink] { [] }
     public func metadata(for container: String) async throws -> WorkMetadata { WorkMetadata() }
 

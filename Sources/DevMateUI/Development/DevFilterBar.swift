@@ -61,7 +61,7 @@ struct DevHostChips: View {
     var body: some View {
         if model.hosts.count > 1 {
             ForEach(model.hosts, id: \.self) { host in
-                DevFilterChip(title: host.chipTitle, count: count(host), tint: host.chipTint,
+                DevFilterChip(title: host.chipTitle, count: count(host), tint: host.chipTint, host: host,
                               isOn: model.hostFilter == host) { model.toggleHost(host) }
                     .help("Only \(host.chipTitle) rows")
             }

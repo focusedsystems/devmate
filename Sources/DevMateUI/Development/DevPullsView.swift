@@ -73,7 +73,8 @@ struct DevPullsView: View {
 
     private func row(_ pull: DevPullRequest, showsRepository: Bool) -> some View {
         DevPullRow(pull: pull, showsRepository: showsRepository, isMine: model.isMine(pull),
-                   isCheckingOut: model.isCheckingOut(pull))
+                   isCheckingOut: model.isCheckingOut(pull),
+                   host: model.hosts.count > 1 ? model.host(ofRepo: pull.repoID) : nil)
             .tag(pull.id)
     }
 
@@ -215,9 +216,12 @@ public struct DevFilterChip: View {
     let count: Int?
     let tint: Color
     let isOn: Bool
+    let host: RepoProviderKind?
     let action: () -> Void
 
-    public init(title: String, count: Int? = nil, tint: Color = .accentColor, isOn: Bool, action: @escaping () -> Void) {
+    public init(title: String, count: Int? = nil, tint: Color = .accentColor, host: RepoProviderKind? = nil,
+                isOn: Bool, action: @escaping () -> Void) {
+        self.host = host
         self.title = title
         self.count = count
         self.tint = tint
@@ -228,6 +232,7 @@ public struct DevFilterChip: View {
     public var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
+                if let host { DevHostIcon(host, size: 10) }
                 Text(title).appFont(.caption, weight: .medium)
                 if let count {
                     Text("\(count)")
@@ -259,6 +264,8 @@ struct DevPullRow: View {
     let showsRepository: Bool
     let isMine: Bool
     let isCheckingOut: Bool
+    /// The row's host, shown as its logo when the list mixes hosts.
+    var host: RepoProviderKind? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -274,6 +281,11 @@ struct DevPullRow: View {
                     .fixedSize()
             }
             HStack(spacing: 4) {
+                if let host {
+                    DevHostIcon(host, size: 11)
+                        .foregroundStyle(host.chipTint)
+                        .help(host.chipTitle)
+                }
                 Text("#\(pull.number)").monospacedDigit()
                 if showsRepository {
                     Text("·")
@@ -333,6 +345,7 @@ struct DevPullMenuItems: View {
         Button("Copy Number (#\(pull.number))") { DevWeb.copy("\(pull.number)") }
         Button("Copy Branch Name") { DevWeb.copy(pull.headBranch ?? "") }
             .disabled(pull.headBranch == nil)
+        DevAgentMenuItems(model.agentContext(pull), send: model.slots.sendToAgent)
     }
 }
 

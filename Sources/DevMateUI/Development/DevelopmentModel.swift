@@ -141,11 +141,16 @@ public struct DevelopmentSlots {
     /// so a link clicked in a description opens in the lightbox. The app
     /// checks every part of the address. Nil sends every link to the browser.
     public var itemAddress: (@MainActor (URL) -> (DevItemAddress, RepoProviderKind)?)?
+    /// Pastes pull requests, commits and runs into the app's agent session,
+    /// never pressing Return. Nil hides Send to Agent and Copy for Agent.
+    public var sendToAgent: DevAgentSend?
 
     public init(toolbar: @escaping () -> AnyView = { AnyView(EmptyView()) },
                 pullDetail: @escaping (DevPullRequest) -> AnyView = { _ in AnyView(EmptyView()) },
                 sendRunToAgent: (@MainActor (DevPipelineRun, String) -> Void)? = nil,
-                itemAddress: (@MainActor (URL) -> (DevItemAddress, RepoProviderKind)?)? = nil) {
+                itemAddress: (@MainActor (URL) -> (DevItemAddress, RepoProviderKind)?)? = nil,
+                sendToAgent: DevAgentSend? = nil) {
+        self.sendToAgent = sendToAgent
         self.sendRunToAgent = sendRunToAgent
         self.itemAddress = itemAddress
         self.toolbar = toolbar
@@ -371,6 +376,19 @@ public final class DevelopmentModel: ObservableObject {
     }
 
     /// The host of the repository with this registry id.
+    /// What Send to Agent hands over for a pull request, commit or run.
+    func agentContext(_ pull: DevPullRequest) -> DevAgentContext {
+        .pull(pull, host: host(ofRepo: pull.repoID).chipTitle)
+    }
+
+    func agentContext(_ commit: DevCommit) -> DevAgentContext {
+        .commit(commit, host: host(ofRepo: commit.repoID).chipTitle)
+    }
+
+    func agentContext(_ run: DevPipelineRun) -> DevAgentContext {
+        .run(run, host: host(ofRepo: run.repoID).chipTitle)
+    }
+
     func host(ofRepo id: String) -> RepoProviderKind {
         repoHosts[id] ?? provider.kind
     }

@@ -12,6 +12,7 @@ public struct DevelopmentView: View {
     private let showsNavigation: Bool
     private let controls: DevMateControlsPlacement
     private let pullFilters: AnyView?
+    @Environment(\.devMateLightboxInWindow) private var lightboxInWindow
 
     /// The lists read themselves again every two minutes and when the window
     /// becomes key, and the view has no refresh button. `onRefresh` replaces
@@ -72,7 +73,7 @@ public struct DevelopmentView: View {
             .safeAreaInset(edge: .top, spacing: 0) { LinkedItemBanner(model: model) }
             .actionErrorBanner($model.actionError)
             .environment(\.devOpenItem, DevOpenItemAction { [weak model] url in model?.openInLightbox(url) ?? false })
-            .modifier(DevLightboxHost(model: model))
+            .modifier(DevLightboxHost(model: model, isEnabled: !lightboxInWindow))
     }
 
     private func submitSearch() {
@@ -212,6 +213,55 @@ struct DevMarkdown: View {
 }
 
 /// Opens a link to a pull request or run in the lightbox, or says it cannot.
+private struct DevLightboxInWindowKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Set by an app that puts the Development and Projects lightboxes over
+    /// its whole window with `devMateLightboxes(development:projects:)`, so
+    /// the views do not also put them over themselves.
+    public var devMateLightboxInWindow: Bool {
+        get { self[DevLightboxInWindowKey.self] }
+        set { self[DevLightboxInWindowKey.self] = newValue }
+    }
+}
+
+public extension View {
+    /// Puts the Development and Projects lightboxes over this view, the
+    /// window's root, so they cover the whole window the way FleetMate's
+    /// does, any agent dock included. Views inside stop hosting their own.
+    func devMateLightboxes(development: DevelopmentModel?, projects: ProjectsModel?) -> some View {
+        modifier(DevMateWindowLightboxes(development: development, projects: projects))
+    }
+}
+
+private struct DevMateWindowLightboxes: ViewModifier {
+    let development: DevelopmentModel?
+    let projects: ProjectsModel?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.devMateLightboxInWindow, true)
+            .modifier(OptionalDevLightbox(model: development))
+            .modifier(OptionalWorkLightbox(model: projects))
+    }
+}
+
+private struct OptionalDevLightbox: ViewModifier {
+    let model: DevelopmentModel?
+    func body(content: Content) -> some View {
+        if let model { content.modifier(DevLightboxHost(model: model)) } else { content }
+    }
+}
+
+private struct OptionalWorkLightbox: ViewModifier {
+    let model: ProjectsModel?
+    func body(content: Content) -> some View {
+        if let model { content.modifier(WorkLightboxHost(model: model)) } else { content }
+    }
+}
+
 struct DevOpenItemAction {
     let handler: @MainActor @Sendable (URL) -> Bool
     @MainActor func callAsFunction(_ url: URL) -> Bool { handler(url) }

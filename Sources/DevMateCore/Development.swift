@@ -11,12 +11,16 @@ public struct DevCommit: Codable, Hashable, Identifiable, Sendable {
     public var author: String?
     public var date: Date?
     public var url: String
+    /// The branch the commit was read from, the repository's default.
+    public var branch: String?
 
     public var id: String { repoID + "@" + sha }
     public var shortSHA: String { String(sha.prefix(7)) }
     public var subject: String { message.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? message }
 
-    public init(repoID: String, repo: String, sha: String, message: String, author: String?, date: Date?, url: String) {
+    public init(repoID: String, repo: String, sha: String, message: String, author: String?, date: Date?, url: String,
+                branch: String? = nil) {
+        self.branch = branch
         self.repoID = repoID
         self.repo = repo
         self.sha = sha
