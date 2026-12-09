@@ -84,8 +84,7 @@ extension AzureProjectsProvider {
     }
 
     public func authorize(_ request: URLRequest) async throws -> URLRequest {
-        guard let host = request.url?.host, let own = URL(string: cli.organization)?.host,
-              host.lowercased() == own.lowercased() else { return request }
+        guard cli.mayCarryToken(to: request.url) else { return request }
         if let tokenProvider = cli.tokenProvider {
             var signed = request
             signed.setValue("Bearer " + (try tokenProvider()), forHTTPHeaderField: "Authorization")

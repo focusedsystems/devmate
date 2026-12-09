@@ -79,6 +79,9 @@ public struct AzureCLI: Sendable {
                         timeout: TimeInterval = 40) throws -> String {
         let address = url(project: project, team: team, path: path, query: query, apiVersion: apiVersion)
         if let tokenProvider {
+            guard mayCarryToken(to: URL(string: address)) else {
+                throw AzureCLIError("A sign-in token is only sent to the organisation over https.")
+            }
             return try Self.rest(method: method, address: address, body: body, contentType: contentType,
                                  token: try tokenProvider(), timeout: timeout)
         }
@@ -94,6 +97,43 @@ public struct AzureCLI: Sendable {
         }
         return result.output
     }
+
+    // MARK: Where a token may go
+
+    /// Scheme, host and effective port, lower-cased.
+    static func origin(of url: URL?) -> String? {
+        guard let url, let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
+        let port = url.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : -1)
+        return "\(scheme)://\(host):\(port)"
+    }
+
+    /// True when both addresses have exactly the same scheme, host and port.
+    static func sameOrigin(_ first: URL?, _ second: URL?) -> Bool {
+        guard let one = origin(of: first), let two = origin(of: second) else { return false }
+        return one == two
+    }
+
+    /// Whether a token may be attached to a request for `url`: only an https
+    /// address with the organisation's exact origin.
+    public func mayCarryToken(to url: URL?) -> Bool {
+        url?.scheme?.lowercased() == "https" && Self.sameOrigin(url, URL(string: organization))
+    }
+
+    /// Refuses any redirect to another origin, so a redirect cannot carry the
+    /// Authorization header away.
+    final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        static func allows(from: URL?, to: URL?) -> Bool {
+            AzureCLI.sameOrigin(from, to) && to?.scheme?.lowercased() == "https"
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(Self.allows(from: task.originalRequest?.url, to: request.url) ? request : nil)
+        }
+    }
+
+    /// The session every token-carrying request uses.
+    static let tokenSession = URLSession(configuration: .ephemeral, delegate: RedirectGuard(), delegateQueue: nil)
 
     private final class Reply: @unchecked Sendable {
         var data = Data()
@@ -115,7 +155,7 @@ public struct AzureCLI: Sendable {
         }
         let reply = Reply()
         let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        Self.tokenSession.dataTask(with: request) { data, response, error in
             reply.data = data ?? Data()
             reply.status = (response as? HTTPURLResponse)?.statusCode ?? 0
             reply.failure = error?.localizedDescription
