@@ -4,6 +4,8 @@ import Foundation
 public struct DevItemAddress: Hashable, Sendable {
     public enum Kind: String, Sendable {
         case pull, commit, run
+        /// A pipeline's own id or name, read as its latest run.
+        case pipeline
     }
 
     public var kind: Kind
@@ -11,7 +13,8 @@ public struct DevItemAddress: Hashable, Sendable {
     /// Azure DevOps, `Project/` alone, because a build address names no
     /// repository.
     public var remote: String
-    /// The pull request number, the commit hash, or the run or build id.
+    /// The pull request number, the commit hash, the run or build id, or the
+    /// pipeline's id or name.
     public var item: String
     /// Where the host's account lives, when the link says: the Azure DevOps
     /// organisation's address. A provider reading another one refuses.
@@ -36,6 +39,7 @@ public struct DevItemAddress: Hashable, Sendable {
         case .pull: return "pull request #\(item)"
         case .commit: return "commit \(item.prefix(7))"
         case .run: return "run \(item)"
+        case .pipeline: return "pipeline \(item)"
         }
     }
 }

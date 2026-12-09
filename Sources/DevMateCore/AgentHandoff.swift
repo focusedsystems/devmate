@@ -11,7 +11,7 @@ import Foundation
 /// never presses Return for them.
 public struct DevAgentContext: Hashable, Sendable {
     public enum Kind: String, Hashable, Sendable {
-        case pullRequest, commit, pipelineRun, workItem, query
+        case pullRequest, commit, pipelineRun, workItem, query, repository, file
 
         public var label: String {
             switch self {
@@ -20,6 +20,8 @@ public struct DevAgentContext: Hashable, Sendable {
             case .pipelineRun: "Pipeline run"
             case .workItem: "Work item"
             case .query: "Query"
+            case .repository: "Repository"
+            case .file: "File"
             }
         }
     }
@@ -113,6 +115,28 @@ public struct DevAgentContext: Hashable, Sendable {
             ("Assigned to", item.people.isEmpty ? nil : item.people.map { $0.name ?? $0.id }.joined(separator: ", ")),
             ("Tags", item.tags.isEmpty ? nil : item.tags.map(\.name).joined(separator: ", ")),
             ("Plan", item.plan?.title),
+        ])
+    }
+
+    /// A repository, by name, host, remote and branch.
+    public static func repository(name: String, repoID: String?, host: String, remote: String?, branch: String?,
+                                  url: String? = nil) -> DevAgentContext {
+        DevAgentContext(kind: .repository, title: name, source: host, url: url, repoID: repoID, repo: name, fields: [
+            ("Remote", remote),
+            ("Branch", branch),
+        ])
+    }
+
+    /// A file in a repository, by its path from the repository's root and,
+    /// when given, a line range. The path is data, never a command.
+    public static func file(path: String, repoName: String, repoID: String?, host: String, branch: String?,
+                            lines: ClosedRange<Int>? = nil, url: String? = nil) -> DevAgentContext {
+        DevAgentContext(kind: .file, title: path.split(separator: "/").last.map(String.init) ?? path, source: host,
+                        url: url, repoID: repoID, repo: repoName, fields: [
+            ("Path", path),
+            ("Repository", repoName),
+            ("Branch", branch),
+            ("Lines", lines.map { $0.lowerBound == $0.upperBound ? "\($0.lowerBound)" : "\($0.lowerBound)-\($0.upperBound)" }),
         ])
     }
 

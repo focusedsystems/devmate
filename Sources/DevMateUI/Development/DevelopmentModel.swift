@@ -144,12 +144,24 @@ public struct DevelopmentSlots {
     /// Pastes pull requests, commits and runs into the app's agent session,
     /// never pressing Return. Nil hides Send to Agent and Copy for Agent.
     public var sendToAgent: DevAgentSend?
+    /// Sits in a column beside the pull request viewer when there is room,
+    /// for whatever the app wants next to a pull request. DevMate shows
+    /// nothing there and knows nothing of its content.
+    public var pullDetailSidebar: (DevPullRequest) -> AnyView
+    /// Offered a web address DevMate does not own, such as a link in a
+    /// description. True means the app handled it; false sends it to the
+    /// browser.
+    public var routeLink: (@MainActor (URL) -> Bool)?
 
     public init(toolbar: @escaping () -> AnyView = { AnyView(EmptyView()) },
                 pullDetail: @escaping (DevPullRequest) -> AnyView = { _ in AnyView(EmptyView()) },
                 sendRunToAgent: (@MainActor (DevPipelineRun, String) -> Void)? = nil,
                 itemAddress: (@MainActor (URL) -> (DevItemAddress, RepoProviderKind)?)? = nil,
-                sendToAgent: DevAgentSend? = nil) {
+                sendToAgent: DevAgentSend? = nil,
+                pullDetailSidebar: @escaping (DevPullRequest) -> AnyView = { _ in AnyView(EmptyView()) },
+                routeLink: (@MainActor (URL) -> Bool)? = nil) {
+        self.pullDetailSidebar = pullDetailSidebar
+        self.routeLink = routeLink
         self.sendToAgent = sendToAgent
         self.sendRunToAgent = sendRunToAgent
         self.itemAddress = itemAddress
@@ -188,16 +200,54 @@ public final class DevelopmentModel: ObservableObject {
     /// The first host's provider.
     public var provider: any DevelopmentProvider { providers[0] }
     let slots: DevelopmentSlots
-    private let cache: DiskCache?
-    private let defaults: UserDefaults
-    private let home: URL
+    let cache: DiskCache?
+    let defaults: UserDefaults
+    let home: URL
     /// The longest a list read takes in all. A repository not read by then is
     /// reported as a failure, and what was read shows.
-    private let loadDeadline: TimeInterval
-    private let linkTimeout: TimeInterval
+    let loadDeadline: TimeInterval
+    let linkTimeout: TimeInterval
 
     /// Opens a plain shell lane in a pull request's checkout.
     public var onOpenCheckout: ((DevRepo, SafeLaneRequest, URL) -> Void)?
+    /// Called just before the lightbox shows an item, so an app can close its
+    /// own overlays or note where the person was.
+    public var onWillPresentLightbox: (@MainActor (DevLightboxItem) -> Void)?
+    /// Called with the text just copied, so an app can show a preview of it.
+    public var onCopied: (@MainActor (String) -> Void)? {
+        didSet { DevWeb.copied = onCopied }
+    }
+    /// The host's notification inbox, when the app has one.
+    public let notifications: (any NotificationsProvider)?
+    /// Folders the Skills list reads besides the repositories and the
+    /// person's own, such as shared agent setup. Takes effect at the next read.
+    public var extraSkillFolders: [SkillCatalog.ExtraFolder] = []
+    /// Reads Commits only back to this long ago, when set.
+    public var commitWindow: TimeInterval?
+    /// Keeps Pipelines reads bounded: a quick cadence while runs are going
+    /// and the list shows, a slow one otherwise, backing off after failures,
+    /// and old finished runs dropped. Off by default, which reads every list
+    /// the same way each time.
+    public var usesPipelineRefreshPolicy = false
+    var pipelineRefresh = PipelineRefreshPolicy()
+    /// Repositories rows named that the registry does not list, by id.
+    var standIns: [String: DevRepo] = [:]
+    /// Pull requests dropped right after an action, until the host agrees.
+    var removedPulls: [DevPullRequest.ID: Date] = [:]
+    /// The approvals holding each active run, by run id.
+    @Published var pendingApprovals: [DevPipelineRun.ID: [RunApproval]] = [:]
+    /// The run whose approval sheet is open.
+    @Published public var reviewingApprovalRun: DevPipelineRun.ID?
+    var backgroundTasks: [Task<Void, Never>] = []
+
+    // The notification inbox.
+    @Published public internal(set) var inbox: [DevNotification] = []
+    @Published public var inboxShowsRead = false
+    @Published public internal(set) var inboxLoadedAt: Date?
+    @Published public internal(set) var inboxIsLoading = false
+    @Published public internal(set) var inboxError: String?
+    @Published public internal(set) var inboxBusy: Set<String> = []
+    var inboxTask: Task<Void, Never>?
 
     @Published public var segment: Segment {
         didSet { defaults.set(segment.rawValue, forKey: Self.segmentKey) }
@@ -214,16 +264,16 @@ public final class DevelopmentModel: ObservableObject {
     /// Pipelines shows runs in one state, or all.
     @Published var runFilter: DevRunFilter?
 
-    @Published private(set) var commits = DevLoaded<[DevCommit]>(value: [])
-    @Published private(set) var runs = DevLoaded<[DevPipelineRun]>(value: [])
-    @Published private(set) var pulls = DevLoaded<[DevPullRequest]>(value: [])
-    @Published private(set) var skills = DevLoaded<[SkillCatalog.Skill]>(value: [])
+    @Published var commits = DevLoaded<[DevCommit]>(value: [])
+    @Published var runs = DevLoaded<[DevPipelineRun]>(value: [])
+    @Published var pulls = DevLoaded<[DevPullRequest]>(value: [])
+    @Published var skills = DevLoaded<[SkillCatalog.Skill]>(value: [])
 
     /// The item a link named, and how reading it is going. Separate from the lists.
     @Published public private(set) var link: DevLinkState?
-    @Published private(set) var linked: DevLinkedItem?
-    private var linkToken = 0
-    private var linkHost: RepoProviderKind?
+    @Published var linked: DevLinkedItem?
+    var linkToken = 0
+    var linkHost: RepoProviderKind?
 
     @Published var selectedCommit: DevCommit.ID?
     @Published public var selectedRun: DevPipelineRun.ID?
@@ -233,7 +283,7 @@ public final class DevelopmentModel: ObservableObject {
     @Published var pendingCheckout: PendingCheckout?
     /// A run waiting for the person to confirm cancelling it.
     @Published var pendingCancel: DevPipelineRun?
-    @Published private(set) var busyRuns: Set<DevPipelineRun.ID> = []
+    @Published var busyRuns: Set<DevPipelineRun.ID> = []
     @Published private(set) var checkingOut: Set<DevPullRequest.ID> = []
 
     /// Pulls shows only pull requests the signed-in person opened or reviews.
@@ -260,13 +310,13 @@ public final class DevelopmentModel: ObservableObject {
     @Published public var pullsGroupedByRepo: Bool {
         didSet { defaults.set(pullsGroupedByRepo, forKey: Self.groupedKey) }
     }
-    /// Repository groups the person collapsed, by repository name.
+    /// Repository groups the person collapsed, by registry id.
     @Published public var collapsedPullGroups: Set<String> {
         didSet { defaults.set(collapsedPullGroups.sorted(), forKey: Self.collapsedKey) }
     }
     /// Who is signed in to each host, once read. A host missing here has not
     /// answered yet or cannot say; Mine and Others then leave its rows out.
-    @Published public private(set) var viewers: [RepoProviderKind: DevViewer] = [:]
+    @Published public internal(set) var viewers: [RepoProviderKind: DevViewer] = [:]
     @Published private(set) var viewerProblem: String?
     private var readingViewers: Set<RepoProviderKind> = []
 
@@ -290,10 +340,11 @@ public final class DevelopmentModel: ObservableObject {
                             slots: DevelopmentSlots = DevelopmentSlots(), repoOrder: [String] = [],
                             defaults: UserDefaults = .standard,
                             home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                            loadDeadline: TimeInterval = 90, linkTimeout: TimeInterval = 25) {
+                            loadDeadline: TimeInterval = 90, linkTimeout: TimeInterval = 25,
+                            notifications: (any NotificationsProvider)? = nil) {
         self.init(providers: [provider], source: source, protectedBranches: protectedBranches, cache: cache,
                   repoSlots: repoSlots, slots: slots, repoOrder: repoOrder, defaults: defaults, home: home,
-                  loadDeadline: loadDeadline, linkTimeout: linkTimeout)
+                  loadDeadline: loadDeadline, linkTimeout: linkTimeout, notifications: notifications)
     }
 
     /// A model over several hosts, one provider each, such as GitHub and
@@ -305,11 +356,13 @@ public final class DevelopmentModel: ObservableObject {
                 repoOrder: [String] = [],
                 defaults: UserDefaults = .standard,
                 home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                loadDeadline: TimeInterval = 90, linkTimeout: TimeInterval = 25) {
+                loadDeadline: TimeInterval = 90, linkTimeout: TimeInterval = 25,
+                notifications: (any NotificationsProvider)? = nil) {
         precondition(!providers.isEmpty, "A development model needs at least one provider.")
         var unique: [any DevelopmentProvider] = []
         for candidate in providers where !unique.contains(where: { $0.kind == candidate.kind }) { unique.append(candidate) }
         let providers = unique
+        self.notifications = notifications
         self.loadDeadline = loadDeadline
         self.linkTimeout = linkTimeout
         self.providers = providers
@@ -400,14 +453,15 @@ public final class DevelopmentModel: ObservableObject {
     }
 
     /// Each listed repository's host, by registry id.
-    private var repoHosts: [String: RepoProviderKind] {
+    var repoHosts: [String: RepoProviderKind] {
         var found: [String: RepoProviderKind] = [:]
         for repo in repos.allRepos where found[repo.id] == nil { found[repo.id] = repo.provider }
+        for (id, repo) in standIns where found[id] == nil { found[id] = repo.provider }
         return found
     }
 
     /// Whether a row of the repository with this id passes the host filter.
-    private func matchesHost(_ repoID: String, in hosts: [String: RepoProviderKind]) -> Bool {
+    func matchesHost(_ repoID: String, in hosts: [String: RepoProviderKind]) -> Bool {
         guard let hostFilter else { return true }
         return (hosts[repoID] ?? provider.kind) == hostFilter
     }
@@ -422,6 +476,7 @@ public final class DevelopmentModel: ObservableObject {
     /// The one repository with this registry id. Refuses a missing or
     /// repeated id rather than act on a guess.
     func resolve(_ id: String) throws -> DevRepo {
+        if let standIn = standIns[id], !hostedRepos.contains(where: { $0.id == id }) { return standIn }
         let found = hostedRepos.filter { $0.id == id }
         guard found.count == 1, let repo = found.first else {
             throw RepoError.invalidArgument(found.isEmpty
@@ -468,7 +523,7 @@ public final class DevelopmentModel: ObservableObject {
     /// One list from every repository, within `loadDeadline`. A repository that
     /// fails or is not read in time is named in the errors, and the rest still
     /// show. `progress` gets what was read so far, about once a second.
-    private func gather<T: Sendable>(progress: @escaping @MainActor @Sendable ([T], [String]) -> Void,
+    func gather<T: Sendable>(progress: @escaping @MainActor @Sendable ([T], [String]) -> Void,
                                      _ read: @escaping @Sendable (any DevelopmentProvider, DevRepo) throws -> [T]) async
         -> (rows: [T], errors: [String], succeeded: Int) {
         let targets = hostedRepos.map { (repo: $0, provider: provider(for: $0)) }
@@ -509,34 +564,159 @@ public final class DevelopmentModel: ObservableObject {
         try await offMain { Result { try work() } }.get()
     }
 
-    func loadCommits(force: Bool = false) {
-        guard !commits.isLoading, force || commits.isStale else { return }
+    /// Rows the providers find beyond the registry's repositories, and what
+    /// failed. A row that names a stand-in repository is remembered so it can
+    /// still be read and acted on.
+    func discover<T: Sendable>(repository: (T) -> (id: String, name: String),
+                               _ read: @escaping @Sendable (any DevelopmentProvider) async throws -> [T]?) async
+        -> (rows: [T], errors: [String], succeeded: Int) {
+        var rows: [T] = []
+        var errors: [String] = []
+        var succeeded = 0
+        for provider in providers {
+            do {
+                if let found = try await read(provider) {
+                    rows += found
+                    succeeded += 1
+                    registerStandIns(found.map(repository), host: provider.kind)
+                }
+            } catch {
+                errors.append("\(provider.kind.chipTitle): \(error.localizedDescription)")
+            }
+        }
+        return (rows, errors, succeeded)
+    }
+
+    /// Remembers the repositories rows name that the registry does not list.
+    func registerStandIns(_ repos: [(id: String, name: String)], host: RepoProviderKind) {
+        let listed = Set(hostedRepos.map(\.id))
+        for (id, name) in repos where !listed.contains(id) && standIns[id] == nil && id.hasPrefix(Self.standInPrefix) {
+            let remote = String(id.dropFirst(Self.standInPrefix.count))
+            standIns[id] = DevRepo(id: id, name: name, path: "", remote: remote, provider: host)
+        }
+    }
+
+    /// What a stand-in repository's id starts with, followed by its remote.
+    public static let standInPrefix = "link:"
+
+    @discardableResult
+    func loadCommits(force: Bool = false) -> Task<Void, Never>? {
+        guard !commits.isLoading, force || commits.isStale else { return nil }
         commits.isLoading = true
-        Task {
+        let since = commitWindow.map { Date().addingTimeInterval(-$0) }
+        return Task {
             let newest: @Sendable ([DevCommit]) -> [DevCommit] = { $0.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) } }
             let found = await gather(progress: { [weak self] rows, errors in
                 guard let self, self.commits.isLoading else { return }
                 self.commits = self.commits.partial(rows: newest(rows), errors: errors)
-            }) { provider, repo in try provider.commits(in: repo) }
-            let sorted = newest(found.rows)
-            commits = commits.finished(with: sorted, errors: found.errors, succeeded: found.succeeded)
+            }) { provider, repo in
+                if let since { return try provider.commits(in: repo, since: since) }
+                return try provider.commits(in: repo)
+            }
+            let extra = await discover(repository: { ($0.repoID, $0.repo) }) { try await $0.discoverCommits(since: since) }
+            let known = Set(found.rows.map(\.id))
+            let sorted = newest(found.rows + extra.rows.filter { !known.contains($0.id) })
+            commits = commits.finished(with: sorted, errors: (found.errors + extra.errors).sorted(),
+                                       succeeded: found.succeeded + extra.succeeded)
             if !commits.failedEntirely { cache?.save(sorted, key: "development.commits") }
         }
     }
 
-    func loadRuns(force: Bool = false) {
-        guard !runs.isLoading, force || runs.isStale else { return }
+    @discardableResult
+    func loadRuns(force: Bool = false) -> Task<Void, Never>? {
+        guard !runs.isLoading, force || runs.isStale else { return nil }
         runs.isLoading = true
-        Task {
+        let discovering = !usesPipelineRefreshPolicy || pipelineRefresh.needsDiscovery(now: Date())
+        return Task {
             let newest: @Sendable ([DevPipelineRun]) -> [DevPipelineRun] = { $0.sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) } }
             let found = await gather(progress: { [weak self] rows, errors in
-                guard let self, self.runs.isLoading else { return }
+                guard let self, self.runs.isLoading, !self.usesPipelineRefreshPolicy else { return }
                 self.runs = self.runs.partial(rows: newest(rows), errors: errors)
             }) { provider, repo in try provider.runs(in: repo) }
-            let sorted = newest(found.rows)
-            runs = runs.finished(with: sorted, errors: found.errors, succeeded: found.succeeded)
+            let extra = discovering
+                ? await discover(repository: { ($0.repoID, $0.repo) }) { try await $0.discoverRuns() }
+                : (rows: [DevPipelineRun](), errors: [String](), succeeded: 0)
+            let known = Set(found.rows.map(\.id))
+            var sorted = newest(found.rows + extra.rows.filter { !known.contains($0.id) })
+            let errors = (found.errors + extra.errors).sorted()
+            let succeeded = found.succeeded + extra.succeeded
+            if usesPipelineRefreshPolicy {
+                sorted = PipelineRefreshPolicy.merge(runs.value, updates: sorted, now: Date())
+            }
+            runs = runs.finished(with: sorted, errors: errors, succeeded: succeeded)
+            if usesPipelineRefreshPolicy {
+                pipelineRefresh.finish(now: Date(), succeeded: !runs.failedEntirely && found.errors.isEmpty,
+                                       discovery: discovering && extra.errors.isEmpty)
+            }
             if !runs.failedEntirely { cache?.save(sorted, key: "development.runs") }
+            await refreshApprovals()
         }
+    }
+
+    /// Reads the runs again when the policy says it is time. For an app's own
+    /// timer: it does nothing until `usesPipelineRefreshPolicy` is on, and a
+    /// call before the cadence has passed does nothing either.
+    public func refreshRunsIfDue(visible: Bool) {
+        guard usesPipelineRefreshPolicy,
+              pipelineRefresh.isDue(now: Date(), visible: visible, activeRuns: runs.value.contains { !$0.isFinished })
+        else { return }
+        loadRuns(force: true)
+    }
+
+    // MARK: Approvals
+
+    /// Whether the run is held on an approval.
+    public func isAwaitingApproval(_ run: DevPipelineRun) -> Bool {
+        guard !run.isFinished else { return false }
+        return run.awaitingApproval || !(pendingApprovals[run.id] ?? []).isEmpty
+    }
+
+    /// The approvals holding a run, as last read.
+    public func approvals(for run: DevPipelineRun) -> [RunApproval] {
+        run.isFinished ? [] : (pendingApprovals[run.id] ?? [])
+    }
+
+    /// How many runs are held on an approval, on the chosen host and repository.
+    public var approvalRunCount: Int { scopedRuns.filter(isAwaitingApproval).count }
+
+    /// Asks each host which of the active runs wait on an approval. A host
+    /// that fails keeps what it said last time, so one blip does not clear a badge.
+    func refreshApprovals() async {
+        let active = runs.value.filter { !$0.isFinished }
+        var next = pendingApprovals.filter { id, _ in active.contains { $0.id == id } }
+        let byRepo = Dictionary(grouping: active, by: \.repoID)
+        for (repoID, group) in byRepo {
+            guard let repo = try? resolve(repoID) else { continue }
+            let provider = provider(for: repo)
+            do {
+                let found = try await provider.pendingApprovals(for: group, in: repo)
+                for run in group { next[run.id] = found[run.runID] }
+                for run in group where (found[run.runID] ?? []).isEmpty { next[run.id] = nil }
+            } catch {
+                continue
+            }
+        }
+        if next != pendingApprovals { pendingApprovals = next }
+        clearApprovalFilterIfEmpty()
+    }
+
+    /// Approving the last waiting run would otherwise leave the list empty
+    /// behind a pill with nothing to show.
+    func clearApprovalFilterIfEmpty() {
+        if runFilter == .approval, approvalRunCount == 0 { runFilter = nil }
+    }
+
+    /// Answers one approval as the signed-in person, drops it from the list
+    /// at once and reads the run again.
+    public func respond(to approval: RunApproval, for run: DevPipelineRun, approve: Bool, comment: String) async throws {
+        guard let detail = runDetailProvider(for: run) else {
+            throw RunDetailError("This host does not take approvals from here.")
+        }
+        try await detail.respond(to: approval, approve: approve, comment: comment)
+        pendingApprovals[run.id]?.removeAll { $0.id == approval.id }
+        if pendingApprovals[run.id]?.isEmpty == true { pendingApprovals[run.id] = nil }
+        clearApprovalFilterIfEmpty()
+        loadRuns(force: true)
     }
 
     /// Reads who is signed in to each host, once, for Mine and Others.
@@ -562,29 +742,56 @@ public final class DevelopmentModel: ObservableObject {
 
     /// Whether the signed-in person opened this pull request or reviews it.
     public func isMine(_ pull: DevPullRequest) -> Bool {
-        pull.involves(viewers[host(ofRepo: pull.repoID)])
+        pull.isMine(viewer: viewers[host(ofRepo: pull.repoID)])
     }
 
     /// Whether someone other than the signed-in person opened it. False while
     /// the host has not said who is signed in.
     public func isOthers(_ pull: DevPullRequest) -> Bool {
-        guard let viewer = viewers[host(ofRepo: pull.repoID)], !viewer.names.isEmpty else { return false }
-        return !pull.isAuthored(by: viewer)
+        pull.isOthers(viewer: viewers[host(ofRepo: pull.repoID)])
     }
 
-    func loadPulls(force: Bool = false) {
+    @discardableResult
+    func loadPulls(force: Bool = false) -> Task<Void, Never>? {
         loadViewer()
-        guard !pulls.isLoading, force || pulls.isStale else { return }
+        guard !pulls.isLoading, force || pulls.isStale else { return nil }
         pulls.isLoading = true
-        Task {
-            let newest: @Sendable ([DevPullRequest]) -> [DevPullRequest] = { $0.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) } }
+        return Task {
+            let newest: @Sendable ([DevPullRequest]) -> [DevPullRequest] = { Self.sortedPulls($0, oldestFirst: false) }
             let found = await gather(progress: { [weak self] rows, errors in
                 guard let self, self.pulls.isLoading else { return }
-                self.pulls = self.pulls.partial(rows: newest(rows), errors: errors)
+                self.pulls = self.pulls.partial(rows: self.withoutRemoved(newest(rows)), errors: errors)
             }) { provider, repo in try provider.pullRequests(in: repo) }
-            let sorted = newest(found.rows)
-            pulls = pulls.finished(with: sorted, errors: found.errors, succeeded: found.succeeded)
+            let extra = await discover(repository: { ($0.repoID, $0.repo) }) { try await $0.discoverPulls() }
+            let known = Set(found.rows.map(\.id))
+            let sorted = withoutRemoved(newest(found.rows + extra.rows.filter { !known.contains($0.id) }))
+            pulls = pulls.finished(with: sorted, errors: (found.errors + extra.errors).sorted(),
+                                   succeeded: found.succeeded + extra.succeeded)
             if !pulls.failedEntirely { cache?.save(sorted, key: "development.pulls") }
+        }
+    }
+
+    /// Drops pull requests that were just merged, closed or abandoned here,
+    /// until the host stops listing them or a minute has passed.
+    func withoutRemoved(_ rows: [DevPullRequest]) -> [DevPullRequest] {
+        let now = Date()
+        removedPulls = removedPulls.filter { now.timeIntervalSince($0.value) < Self.removalGrace }
+        guard !removedPulls.isEmpty else { return rows }
+        return rows.filter { removedPulls[$0.id] == nil }
+    }
+
+    static let removalGrace: TimeInterval = 60
+
+    /// Takes a pull request out of the list at once, after it was merged,
+    /// closed or abandoned here, and reads the list again a moment later.
+    /// The host can lag, so the row stays out for a minute.
+    public func noteActionCompleted(_ pull: DevPullRequest) {
+        removedPulls[pull.id] = Date()
+        pulls.value.removeAll { $0.id == pull.id }
+        if selectedPull == pull.id { selectedPull = nil }
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            loadPulls(force: true)
         }
     }
 
@@ -593,10 +800,11 @@ public final class DevelopmentModel: ObservableObject {
         skills.isLoading = true
         let folders = repos.allRepos.map { (name: $0.name, path: $0.localPath) }
         let home = self.home
+        let extra = extraSkillFolders
         Task {
             let found = await Self.offMain {
                 SkillCatalog.scan(repos: folders.map { (name: $0.name, folder: URL(fileURLWithPath: $0.path, isDirectory: true)) },
-                                  home: home)
+                                  home: home, extraFolders: extra)
             }
             skills = DevLoaded(value: found, loadedAt: Date())
         }
@@ -604,12 +812,12 @@ public final class DevelopmentModel: ObservableObject {
 
     // MARK: Filtering
 
-    private func matchesRepo(_ repoID: String) -> Bool { repoFilter.map { $0 == repoID } ?? true }
-    private var needle: String { search.trimmingCharacters(in: .whitespaces).lowercased() }
+    func matchesRepo(_ repoID: String) -> Bool { repoFilter.map { $0 == repoID } ?? true }
+    var needle: String { search.trimmingCharacters(in: .whitespaces).lowercased() }
 
     /// The link's item goes first when the list does not hold it, unless the
     /// person has narrowed the list.
-    private var showsLinkedItem: Bool { repoFilter == nil && needle.isEmpty }
+    var showsLinkedItem: Bool { repoFilter == nil && needle.isEmpty }
 
     var visibleCommits: [DevCommit] {
         let hosts = repoHosts
@@ -624,12 +832,9 @@ public final class DevelopmentModel: ObservableObject {
     }
 
     var visibleRuns: [DevPipelineRun] {
+        let latest = latestRunIDs(in: scopedRuns)
         var rows = scopedRuns.filter { run in
-            (runFilter.map { $0.includes(run.state) } ?? true) && (needle.isEmpty
-                || run.title.lowercased().contains(needle)
-                || run.pipeline.lowercased().contains(needle)
-                || run.repo.lowercased().contains(needle)
-                || (run.branch ?? "").lowercased().contains(needle))
+            (runFilter.map { matches(run, filter: $0, latest: latest) } ?? true) && Self.matches(run, needle: needle)
         }
         if showsLinkedItem, runFilter == nil, let run = linkedRun, !rows.contains(where: { $0.id == run.id }) { rows.insert(run, at: 0) }
         return rows
@@ -637,13 +842,54 @@ public final class DevelopmentModel: ObservableObject {
 
     /// Runs on the chosen host and repository, before the state filter, so
     /// the state pills' counts stay put while one is picked.
-    private var scopedRuns: [DevPipelineRun] {
+    var scopedRuns: [DevPipelineRun] {
         let hosts = repoHosts
         return runs.value.filter { matchesHost($0.repoID, in: hosts) && matchesRepo($0.repoID) }
     }
 
+    /// Whether a run's own words match what was typed.
+    nonisolated static func matches(_ run: DevPipelineRun, needle: String) -> Bool {
+        needle.isEmpty
+            || run.title.lowercased().contains(needle)
+            || run.pipeline.lowercased().contains(needle)
+            || run.repo.lowercased().contains(needle)
+            || (run.branch ?? "").lowercased().contains(needle)
+            || (run.triggeredBy ?? "").lowercased().contains(needle)
+            || (run.runNumber ?? "").lowercased().contains(needle)
+    }
+
+    /// The most recent run of every pipeline, by start.
+    nonisolated static func latestRunIDs(in runs: [DevPipelineRun]) -> Set<DevPipelineRun.ID> {
+        var latest: [String: DevPipelineRun] = [:]
+        for run in runs {
+            let date = run.startedAt ?? .distantPast
+            if let current = latest[run.pipelineKey], (current.startedAt ?? .distantPast) >= date { continue }
+            latest[run.pipelineKey] = run
+        }
+        return Set(latest.values.map(\.id))
+    }
+
+    func latestRunIDs(in runs: [DevPipelineRun]) -> Set<DevPipelineRun.ID> { Self.latestRunIDs(in: runs) }
+
+    /// Running matches any active run. Failed matches only a pipeline whose
+    /// latest run failed or partly failed: an old red run under a green one
+    /// is history, not something to act on. Succeeded matches every green
+    /// run, and Approval only runs held on one.
+    func matches(_ run: DevPipelineRun, filter: DevRunFilter, latest: Set<DevPipelineRun.ID>) -> Bool {
+        switch filter {
+        case .approval: return isAwaitingApproval(run)
+        case .running: return !run.isFinished && (run.state == .running || run.state == .queued)
+        case .failed: return run.isFailing && latest.contains(run.id)
+        case .succeeded: return run.state == .succeeded && !run.isPartial
+        }
+    }
+
     /// How many runs a state pill would show.
-    func runCount(_ filter: DevRunFilter) -> Int { scopedRuns.filter { filter.includes($0.state) }.count }
+    func runCount(_ filter: DevRunFilter) -> Int {
+        let runs = scopedRuns
+        let latest = latestRunIDs(in: runs)
+        return runs.filter { matches($0, filter: filter, latest: latest) }.count
+    }
 
     /// A state pill: shows runs in that state, or all again.
     func toggleRunFilter(_ filter: DevRunFilter) { runFilter = runFilter == filter ? nil : filter }
@@ -653,7 +899,7 @@ public final class DevelopmentModel: ObservableObject {
     func runCount(host: RepoProviderKind) -> Int { count(runs.value.map(\.repoID), on: host) }
     func commitCount(host: RepoProviderKind) -> Int { count(commits.value.map(\.repoID), on: host) }
 
-    private func count(_ repoIDs: [String], on host: RepoProviderKind) -> Int {
+    func count(_ repoIDs: [String], on host: RepoProviderKind) -> Int {
         let hosts = repoHosts
         return repoIDs.filter { (hosts[$0] ?? provider.kind) == host }.count
     }
@@ -664,7 +910,7 @@ public final class DevelopmentModel: ObservableObject {
         let hosts = repoHosts
         var counts: [String: Int] = [:]
         for id in repoIDs where matchesHost(id, in: hosts) { counts[id, default: 0] += 1 }
-        return hostedRepos.compactMap { repo in
+        return (hostedRepos + standIns.values.sorted { $0.id < $1.id }).compactMap { repo in
             guard let count = counts[repo.id] else { return nil }
             return DevRepoFilterEntry(repo: repo, count: count)
         }
@@ -673,11 +919,7 @@ public final class DevelopmentModel: ObservableObject {
     var visiblePulls: [DevPullRequest] {
         let hosts = repoHosts
         var rows = pulls.value.filter { pull in
-            matchesHost(pull.repoID, in: hosts) && matchesRepo(pull.repoID) && (needle.isEmpty
-                || pull.title.lowercased().contains(needle)
-                || "\(pull.number)" == needle.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-                || (pull.author ?? "").lowercased().contains(needle)
-                || (pull.headBranch ?? "").lowercased().contains(needle))
+            matchesHost(pull.repoID, in: hosts) && matchesRepo(pull.repoID) && Self.matches(pull, needle: needle)
         }
         if pullsOnlyMine { rows = rows.filter(isMine) }
         if pullsOnlyOthers { rows = rows.filter(isOthers) }
@@ -686,31 +928,57 @@ public final class DevelopmentModel: ObservableObject {
         return rows
     }
 
-    /// Most recently changed first, or least recently with `oldestFirst`.
+    /// Whether what was typed names a pull request: part of its title,
+    /// author or branch, or its number, bare or with `#` or the host's own
+    /// prefix, such as `!`.
+    nonisolated static func matches(_ pull: DevPullRequest, needle: String) -> Bool {
+        guard !needle.isEmpty else { return true }
+        // A number, typed bare or after `#` or `!`, which a host's own prefix may be.
+        let bare = needle.drop { $0 == "#" || $0 == "!" }
+        if !bare.isEmpty, String(pull.number) == String(bare) { return true }
+        return pull.title.lowercased().contains(needle)
+            || (pull.author ?? "").lowercased().contains(needle)
+            || (pull.headBranch ?? "").lowercased().contains(needle)
+    }
+
+    /// Most recently active first, or least recently with `oldestFirst`.
     /// Ties keep the host's order by number, newest first.
     nonisolated static func sortedPulls(_ rows: [DevPullRequest], oldestFirst: Bool) -> [DevPullRequest] {
         rows.sorted { lhs, rhs in
-            let left = lhs.updatedAt ?? .distantPast
-            let right = rhs.updatedAt ?? .distantPast
+            let left = lhs.lastActivity
+            let right = rhs.lastActivity
             if left == right { return lhs.number > rhs.number }
             return oldestFirst ? left < right : left > right
         }
     }
 
-    /// Visible pull requests under their repository, the busiest first.
-    var visiblePullGroups: [(repo: String, pulls: [DevPullRequest])] {
-        Self.groupedPulls(visiblePulls)
+    /// Visible pull requests under their repository, the one with the most
+    /// recent activity first (the least recent first when the list is sorted
+    /// oldest first).
+    var visiblePullGroups: [(repoID: String, repo: String, pulls: [DevPullRequest])] {
+        Self.groupedPulls(visiblePulls, oldestFirst: pullsOldestFirst)
     }
 
-    nonisolated static func groupedPulls(_ rows: [DevPullRequest]) -> [(repo: String, pulls: [DevPullRequest])] {
+    /// Rows grouped by registry id, each group in the rows' order. Groups run
+    /// from the most recent activity to the least, or the reverse with
+    /// `oldestFirst`; ties go by name.
+    nonisolated static func groupedPulls(_ rows: [DevPullRequest], oldestFirst: Bool = false)
+        -> [(repoID: String, repo: String, pulls: [DevPullRequest])] {
         var order: [String] = []
         var groups: [String: [DevPullRequest]] = [:]
         for pull in rows {
-            if groups[pull.repo] == nil { order.append(pull.repo) }
-            groups[pull.repo, default: []].append(pull)
+            if groups[pull.repoID] == nil { order.append(pull.repoID) }
+            groups[pull.repoID, default: []].append(pull)
         }
-        return order.map { ($0, groups[$0] ?? []) }
-            .sorted { $0.1.count == $1.1.count ? $0.0.localizedStandardCompare($1.0) == .orderedAscending : $0.1.count > $1.1.count }
+        func newest(_ rows: [DevPullRequest]) -> Date { rows.map(\.lastActivity).max() ?? .distantPast }
+        func oldest(_ rows: [DevPullRequest]) -> Date { rows.map(\.lastActivity).min() ?? .distantPast }
+        return order.map { id in (id, groups[id]?.first?.repo ?? id, groups[id] ?? []) }
+            .sorted { lhs, rhs in
+                let left = oldestFirst ? oldest(lhs.2) : newest(lhs.2)
+                let right = oldestFirst ? oldest(rhs.2) : newest(rhs.2)
+                if left == right { return lhs.1.localizedStandardCompare(rhs.1) == .orderedAscending }
+                return oldestFirst ? left < right : left > right
+            }
     }
 
     /// Open pull requests read, before any filter. For an app's own host
@@ -724,7 +992,7 @@ public final class DevelopmentModel: ObservableObject {
     /// How many of the open pull requests someone else opened, on the chosen host.
     public var othersPullCount: Int { hostScopedPulls.filter(isOthers).count }
 
-    private var hostScopedPulls: [DevPullRequest] {
+    var hostScopedPulls: [DevPullRequest] {
         let hosts = repoHosts
         return pulls.value.filter { matchesHost($0.repoID, in: hosts) }
     }
@@ -742,7 +1010,7 @@ public final class DevelopmentModel: ObservableObject {
     }
 
     public func setAllPullGroups(collapsed: Bool) {
-        collapsedPullGroups = collapsed ? Set(visiblePulls.map(\.repo)) : []
+        collapsedPullGroups = collapsed ? Set(visiblePulls.map(\.repoID)) : []
     }
 
     var visibleSkills: [SkillCatalog.Skill] {
@@ -781,9 +1049,9 @@ public final class DevelopmentModel: ObservableObject {
         public var phase: Phase
     }
 
-    private var linkedPull: DevPullRequest? { if case .pull(let item)? = linked { item } else { nil } }
-    private var linkedCommit: DevCommit? { if case .commit(let item)? = linked { item } else { nil } }
-    private var linkedRun: DevPipelineRun? { if case .run(let item)? = linked { item } else { nil } }
+    var linkedPull: DevPullRequest? { if case .pull(let item)? = linked { item } else { nil } }
+    var linkedCommit: DevCommit? { if case .commit(let item)? = linked { item } else { nil } }
+    var linkedRun: DevPipelineRun? { if case .run(let item)? = linked { item } else { nil } }
 
     /// The last two parts of a remote, in lower case, so `owner/repo`, a clone
     /// address and `Project/Repo` compare alike.
@@ -830,7 +1098,7 @@ public final class DevelopmentModel: ObservableObject {
         let target: Segment = switch address.kind {
         case .pull: .pullRequests
         case .commit: .commits
-        case .run: .pipelines
+        case .run, .pipeline: .pipelines
         }
         repoFilter = nil
         hostFilter = nil
@@ -868,7 +1136,7 @@ public final class DevelopmentModel: ObservableObject {
         return .run(run)
     }
 
-    private func show(_ item: DevLinkedItem, for address: DevItemAddress) {
+    func show(_ item: DevLinkedItem, for address: DevItemAddress) {
         linked = item
         link = DevLinkState(address: address, phase: .shown)
         switch item {
@@ -940,7 +1208,7 @@ public final class DevelopmentModel: ObservableObject {
         perform(on: run) { provider, repo in try provider.cancel(run, in: repo) }
     }
 
-    private func perform(on run: DevPipelineRun,
+    func perform(on run: DevPipelineRun,
                          _ work: @escaping @Sendable (any DevelopmentProvider, DevRepo) throws -> Void) {
         let repo: DevRepo
         do {
@@ -1041,7 +1309,10 @@ public final class DevelopmentModel: ObservableObject {
         let repo = try resolve(pull.repoID)
         let provider = provider(for: repo)
         try await Self.offMainThrowing { try provider.perform(action, on: pull, in: repo) }
-        loadPulls(force: true)
+        switch action {
+        case .merge, .close: noteActionCompleted(pull)
+        default: loadPulls(force: true)
+        }
     }
 
     /// Checks the pull request out in its own worktree and opens a shell lane
@@ -1112,6 +1383,7 @@ extension DevelopmentModel {
     /// Shows `item` in the lightbox, or adds it to the trail when the
     /// lightbox is already up.
     public func openLightbox(_ item: DevLightboxItem) {
+        onWillPresentLightbox?(item)
         if lightbox == nil { lightbox = LightboxHistory(item) } else { lightbox?.push(item) }
     }
 
@@ -1151,7 +1423,7 @@ extension DevelopmentModel {
         }
     }
 
-    private func reveal(repoID: String) {
+    func reveal(repoID: String) {
         if let hostFilter, host(ofRepo: repoID) != hostFilter { self.hostFilter = nil }
         if let repoFilter, repoFilter != repoID { self.repoFilter = nil }
         search = ""
@@ -1179,8 +1451,10 @@ extension DevelopmentModel {
     /// A link clicked in a description or comment: an item the app can name
     /// opens in the lightbox. False leaves the link to the browser.
     func openInLightbox(_ url: URL) -> Bool {
-        guard let parse = slots.itemAddress, let (address, host) = parse(url), hosts.contains(host) else { return false }
-        openLightbox(.address(address, host: host))
-        return true
+        if let parse = slots.itemAddress, let (address, host) = parse(url), hosts.contains(host) {
+            openLightbox(.address(address, host: host))
+            return true
+        }
+        return slots.routeLink?(url) ?? false
     }
 }

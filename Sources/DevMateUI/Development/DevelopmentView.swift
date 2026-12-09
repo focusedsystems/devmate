@@ -138,9 +138,14 @@ enum DevWeb {
         NSWorkspace.shared.open(url)
     }
 
+    /// Told what was just copied, for an app that previews it. Set by the
+    /// development model's `onCopied`.
+    @MainActor static var copied: (@MainActor (String) -> Void)?
+
     static func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+        if let copied = MainActor.assumeIsolated({ Self.copied }) { MainActor.assumeIsolated { copied(text) } }
     }
 
     static func relative(_ date: Date?) -> String {

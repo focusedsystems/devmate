@@ -1,3 +1,4 @@
+import DevMateCore
 import Foundation
 
 // What `gh` returns, decoded. Every type is Codable both ways, so a loaded
@@ -129,12 +130,19 @@ public struct WorkflowRun: Codable, Hashable, Sendable, Identifiable {
     public var url: String
     public var number: Int?
     public var attempt: Int?
+    /// The commit it ran for.
+    public var headSha: String?
+    /// The workflow's own id.
+    public var workflowDatabaseId: Int?
 
     public var id: String { "\(repo)/\(databaseId)" }
 
     public init(repo: String, databaseId: Int, displayTitle: String, workflowName: String, headBranch: String? = nil,
                 event: String? = nil, status: String, conclusion: String? = nil, createdAt: Date? = nil,
-                startedAt: Date? = nil, updatedAt: Date? = nil, url: String, number: Int? = nil, attempt: Int? = nil) {
+                startedAt: Date? = nil, updatedAt: Date? = nil, url: String, number: Int? = nil, attempt: Int? = nil,
+                headSha: String? = nil, workflowDatabaseId: Int? = nil) {
+        self.headSha = headSha
+        self.workflowDatabaseId = workflowDatabaseId
         self.repo = repo
         self.databaseId = databaseId
         self.displayTitle = displayTitle
@@ -153,11 +161,13 @@ public struct WorkflowRun: Codable, Hashable, Sendable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case repo, databaseId, displayTitle, workflowName, headBranch, event, status, conclusion
-        case createdAt, startedAt, updatedAt, url, number, attempt
+        case createdAt, startedAt, updatedAt, url, number, attempt, headSha, workflowDatabaseId
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        headSha = try c.decodeIfPresent(String.self, forKey: .headSha)
+        workflowDatabaseId = try c.decodeIfPresent(Int.self, forKey: .workflowDatabaseId)
         repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
         databaseId = try c.decode(Int.self, forKey: .databaseId)
         displayTitle = try c.decodeIfPresent(String.self, forKey: .displayTitle) ?? ""
@@ -314,7 +324,46 @@ public struct GitHubPullRequest: Codable, Hashable, Sendable, Identifiable {
 
     public struct Review: Codable, Hashable, Sendable {
         public var author: GitHubUser?
-        public init(author: GitHubUser?) { self.author = author }
+        /// APPROVED, CHANGES_REQUESTED, COMMENTED, or DISMISSED.
+        public var state: String?
+        public init(author: GitHubUser?, state: String? = nil) {
+            self.author = author
+            self.state = state
+        }
+    }
+
+    /// OPEN, CLOSED or MERGED.
+    public var state: String?
+    /// MERGEABLE, CONFLICTING or UNKNOWN.
+    public var mergeable: String?
+    /// People's comments on the conversation.
+    public var comments: [GitHubComment]?
+
+    /// Open, draft, merged or closed.
+    public var devState: DevPullState {
+        switch (state ?? "").uppercased() {
+        case "MERGED": return .merged
+        case "CLOSED": return .closed
+        default: return isDraft == true ? .draft : .open
+        }
+    }
+
+    /// Everyone asked to review it or who has, with each one's latest vote.
+    /// A request not yet answered has no vote.
+    public var reviewers: [DevReviewer] {
+        var seen: Set<String> = []
+        var found: [DevReviewer] = []
+        for review in latestReviews ?? [] {
+            guard let login = review.author?.login, seen.insert(login.lowercased()).inserted else { continue }
+            let state = (review.state ?? "").uppercased()
+            if state == "DISMISSED" { continue }
+            found.append(DevReviewer(name: login, vote: DevReviewVote(reviewState: state)))
+        }
+        for request in reviewRequests ?? [] {
+            guard let login = request.login ?? request.name, seen.insert(login.lowercased()).inserted else { continue }
+            found.append(DevReviewer(name: login))
+        }
+        return found
     }
 
     /// Everyone asked to review it or who has, by login, each once.
@@ -348,6 +397,7 @@ public struct GitHubPullRequest: Codable, Hashable, Sendable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case repo, number, title, author, headRefName, baseRefName, isDraft, reviewDecision
         case statusCheckRollup, url, createdAt, updatedAt, labels, reviewRequests, latestReviews
+        case state, mergeable, comments
     }
 
     public init(from decoder: Decoder) throws {
@@ -367,6 +417,9 @@ public struct GitHubPullRequest: Codable, Hashable, Sendable, Identifiable {
         labels = try? c.decodeIfPresent([GitHubLabel].self, forKey: .labels)
         reviewRequests = try? c.decodeIfPresent([ReviewRequest].self, forKey: .reviewRequests)
         latestReviews = try? c.decodeIfPresent([Review].self, forKey: .latestReviews)
+        state = try? c.decodeIfPresent(String.self, forKey: .state)
+        mergeable = try? c.decodeIfPresent(String.self, forKey: .mergeable)
+        comments = try? c.decodeIfPresent([GitHubComment].self, forKey: .comments)
     }
 
     public var checks: CheckSummary { .from(rollup: statusCheckRollup ?? []) }

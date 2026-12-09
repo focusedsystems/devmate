@@ -171,7 +171,7 @@ private struct DevLightboxOverlay: View {
         switch current {
         case .run: true
         case .pull, .commit: false
-        case .address(let address, _): address.kind == .run
+        case .address(let address, _): address.kind == .run || address.kind == .pipeline
         }
     }
 
@@ -196,7 +196,7 @@ private struct DevLightboxOverlay: View {
         case .address(let address, _):
             switch address.kind {
             case .pull: return "arrow.triangle.pull"
-            case .run: return "play.circle"
+            case .run, .pipeline: return "play.circle"
             case .commit: return "point.topleft.down.to.point.bottomright.curvepath"
             }
         }

@@ -198,3 +198,96 @@ final class GitHubDevelopmentProviderTests: XCTestCase {
         XCTAssertTrue(try log(file).isEmpty)
     }
 }
+
+final class GitHubDevelopmentGapsTests: XCTestCase {
+    private let repo = DevRepo(id: "example/widget", name: "widget", path: "/tmp/widget", remote: "example/widget", provider: .github)
+
+    func testPullFieldsFillFromTheList() throws {
+        let json = """
+        {"number":5,"title":"Change","author":{"login":"example"},"headRefName":"work","baseRefName":"main","isDraft":false,
+        "url":"https://example.invalid/example/widget/pull/5","createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-03T03:04:05Z",
+        "state":"OPEN","mergeable":"CONFLICTING","reviewDecision":"CHANGES_REQUESTED",
+        "reviewRequests":[{"login":"pat"}],
+        "latestReviews":[{"author":{"login":"alex"},"state":"APPROVED"},{"author":{"login":"sam"},"state":"CHANGES_REQUESTED"},{"author":{"login":"old"},"state":"DISMISSED"}],
+        "comments":[{"id":"1","author":{"login":"sam"},"body":"one","createdAt":"2026-01-02T05:00:00Z","url":"u1"},
+                    {"id":"2","author":{"login":"alex"},"body":"two","createdAt":"2026-01-03T05:00:00Z","url":"u2"}]}
+        """
+        let decoded = try GitHubJSON.decoder.decode(GitHubPullRequest.self, from: Data(json.utf8))
+        let pull = GitHubDevelopmentProvider.pull(decoded, repo: repo)
+        XCTAssertTrue(pull.hasConflicts)
+        XCTAssertEqual(pull.state, .open)
+        XCTAssertEqual(pull.commentCount, 2)
+        XCTAssertEqual(pull.recentComments.map(\.id), ["2", "1"])
+        XCTAssertNotNil(pull.createdAt)
+        XCTAssertEqual(pull.reviewerDetails.map(\.name), ["alex", "sam", "pat"])
+        XCTAssertEqual(pull.reviewerDetails.map(\.vote), [.approved, .rejected, .noVote])
+        XCTAssertEqual(pull.reference, "#5")
+    }
+
+    func testMergedAndClosedPullsKeepTheirState() throws {
+        func state(_ value: String, draft: Bool) throws -> DevPullState {
+            let json = #"{"number":1,"title":"t","url":"u","state":"\#(value)","isDraft":\#(draft)}"#
+            return GitHubDevelopmentProvider.pull(try GitHubJSON.decoder.decode(GitHubPullRequest.self, from: Data(json.utf8)),
+                                                  repo: repo).state
+        }
+        XCTAssertEqual(try state("MERGED", draft: false), .merged)
+        XCTAssertEqual(try state("CLOSED", draft: true), .closed)
+        XCTAssertEqual(try state("OPEN", draft: true), .draft)
+    }
+
+    func testChecksListNamesStateAndLink() {
+        func check(_ entry: CheckRollupEntry) -> DevPullCheck { GitHubDevelopmentProvider.check(entry) }
+        XCTAssertEqual(check(CheckRollupEntry(name: "build", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://example.invalid/b")).state, .success)
+        XCTAssertEqual(check(CheckRollupEntry(name: "build", status: "COMPLETED", conclusion: "TIMED_OUT")).state, .failure)
+        XCTAssertEqual(check(CheckRollupEntry(name: "build", status: "IN_PROGRESS")).state, .pending)
+        XCTAssertEqual(check(CheckRollupEntry(name: "build", status: "COMPLETED", conclusion: "SKIPPED")).state, .skipped)
+        XCTAssertEqual(check(CheckRollupEntry(name: "build", status: "COMPLETED", conclusion: "NEUTRAL")).state, .neutral)
+        let status = check(CheckRollupEntry(context: "ci/legacy", state: "ERROR", targetUrl: "https://example.invalid/t"))
+        XCTAssertEqual(status.name, "ci/legacy")
+        XCTAssertEqual(status.state, .failure)
+        XCTAssertEqual(status.detailsURL, "https://example.invalid/t")
+    }
+
+    func testRunsCarryTheirNumberCommitAndWorkflow() throws {
+        let json = """
+        {"databaseId":9,"displayTitle":"Build","workflowName":"CI","status":"completed","conclusion":"failure","url":"u",
+        "number":14,"headSha":"abcdef","workflowDatabaseId":77}
+        """
+        let run = GitHubDevelopmentProvider.run(try GitHubJSON.decoder.decode(WorkflowRun.self, from: Data(json.utf8)), repo: repo)
+        XCTAssertEqual(run.runNumber, "14")
+        XCTAssertEqual(run.commitSHA, "abcdef")
+        XCTAssertEqual(run.definitionID, 77)
+        XCTAssertEqual(run.pipelineKey, "example/widget/77")
+    }
+
+    func testMergeMethodsExcludeTheOneGitHubCannotTake() {
+        let provider = GitHubDevelopmentProvider(defaultOwner: "example", executable: nil)
+        XCTAssertFalse(provider.mergeMethods.contains(.pullRequestSettings))
+        XCTAssertThrowsError(try provider.perform(.merge(.pullRequestSettings, headSHA: "abc", baseRef: "main"),
+                                                  on: GitHubDevelopmentProvider.pull(
+                                                    GitHubPullRequest(repo: "widget", number: 1, title: "t", url: "u"), repo: repo),
+                                                  in: repo))
+    }
+
+    func testNotificationsMapAndGuardTheirPaths() throws {
+        let json = """
+        [{"id":"123","unread":true,"reason":"review_requested","updated_at":"2026-01-02T03:04:05Z",
+        "subject":{"title":"Change","url":"https://api.example.invalid/repos/example/widget/pulls/12","type":"PullRequest"},
+        "repository":{"full_name":"example/widget","html_url":"https://example.invalid/example/widget"}}]
+        """
+        let threads = try GitHubJSON.decoder.decode([GitHubNotificationsProvider.Thread].self, from: Data(json.utf8))
+        let note = GitHubNotificationsProvider.map(threads[0])
+        XCTAssertEqual(note.id, "123")
+        XCTAssertTrue(note.unread)
+        XCTAssertEqual(note.reason, .reviewRequested)
+        XCTAssertEqual(note.subject, .pullRequest)
+        XCTAssertEqual(note.subjectNumber, 12)
+        XCTAssertEqual(note.webURL, "https://example.invalid/example/widget/pull/12")
+        XCTAssertNotNil(note.updatedAt)
+        XCTAssertEqual(GitHubNotificationsProvider.listArguments(includeRead: true, pageSize: 50, page: 2),
+                       ["api", "notifications?all=true&participating=false&per_page=50&page=2"])
+        XCTAssertEqual(try GitHubNotificationsProvider.threadPath("123"), "notifications/threads/123")
+        XCTAssertThrowsError(try GitHubNotificationsProvider.threadPath("123/../../user"))
+        XCTAssertThrowsError(try GitHubNotificationsProvider.threadPath(""))
+    }
+}
