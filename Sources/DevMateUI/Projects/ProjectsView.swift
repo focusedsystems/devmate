@@ -8,6 +8,7 @@ import SwiftUI
 public struct ProjectsView: View {
     @ObservedObject var model: ProjectsModel
     private let controls: DevMateControlsPlacement
+    private let mineHeader: AnyView?
     @State private var newContainer: String?
     @Environment(\.devMateLightboxInWindow) private var lightboxInWindow
 
@@ -18,6 +19,16 @@ public struct ProjectsView: View {
     public init(model: ProjectsModel, controls: DevMateControlsPlacement = .windowToolbar) {
         self.model = model
         self.controls = controls
+        self.mineHeader = nil
+    }
+
+    /// As above, with a view of the app's own above Mine's tiles, such as a
+    /// reminder card.
+    public init<Header: View>(model: ProjectsModel, controls: DevMateControlsPlacement = .windowToolbar,
+                              @ViewBuilder mineHeader: () -> Header) {
+        self.model = model
+        self.controls = controls
+        self.mineHeader = AnyView(mineHeader())
     }
 
     public var body: some View {
@@ -40,6 +51,30 @@ public struct ProjectsView: View {
             }
             .sheet(isPresented: $model.showingNewItem, onDismiss: { newContainer = nil }) {
                 WorkItemEditorSheet(model: model, mode: .create(container: newContainer ?? model.newItemContainer))
+            }
+            .sheet(item: $model.alikeDraft) { draft in
+                WorkItemEditorSheet(model: model, mode: .draft(draft.value))
+            }
+            .sheet(item: $model.branchTarget) { item in
+                CreateBranchSheet(model: model, item: item)
+            }
+            .confirmationDialog("Close this \(model.vocabulary.itemNoun.lowercased())?",
+                                isPresented: Binding(get: { model.pendingClose != nil },
+                                                     set: { if !$0 { model.pendingClose = nil } }),
+                                presenting: model.pendingClose) { pending in
+                Button(pending.reason.map { "Close as \($0.title)" } ?? "Close") {
+                    model.close(pending.item, reason: pending.reason)
+                }
+            } message: { pending in
+                Text(pending.item.title)
+            }
+            .confirmationDialog("Delete this \(model.vocabulary.itemNoun.lowercased())?",
+                                isPresented: Binding(get: { model.deleteTarget != nil },
+                                                     set: { if !$0 { model.deleteTarget = nil } }),
+                                presenting: model.deleteTarget) { item in
+                Button("Delete", role: .destructive) { Task { await model.delete(item) } }
+            } message: { item in
+                Text("\(item.title) will be removed.")
             }
             .sheet(isPresented: $model.editingItem) {
                 if let item = model.itemToEdit { WorkItemEditorSheet(model: model, mode: .edit(item)) }
@@ -77,8 +112,10 @@ public struct ProjectsView: View {
                 ProjectsHostBar(model: model)
                 Divider()
             }
+            ProjectsLoadErrorBar(model: model)
             ProjectsErrorBanner(message: $model.actionError)
             MoveFailureBanner(model: model)
+            if model.mode == .mine { ProjectsMineStrip(model: model, header: mineHeader) }
             DirectHitBanner(model: model)
             DetailSplitView(fraction: $model.detailFraction, showsDetail: model.selectedItem != nil,
                             minLeading: 360, minTrailing: 400) {
@@ -92,7 +129,8 @@ public struct ProjectsView: View {
                 .overlay(alignment: .bottomTrailing) {
                     ProjectsLoadFooter(isLoading: model.isLoading || model.isRunningQuery, loadedAt: model.loadedAt,
                                        errors: model.loadErrors,
-                                       count: "\(model.visible.count) \(model.vocabulary.itemNoun.lowercased())s")
+                                       count: "\(model.visible.count) \(model.vocabulary.itemNoun.lowercased())s",
+                                       truncation: model.mode == .board ? model.boardTruncation : model.listTruncationNote)
                 }
             } trailing: {
                 WorkItemDetailView(model: model)
@@ -246,7 +284,7 @@ struct ProjectsControls: View {
 }
 
 /// The filters: which states show, then container, tag, person and plan, in
-/// the provider's words.
+/// the provider's words, then the multi-value ones a provider with fields has.
 struct ProjectsFilterPopover: View {
     @ObservedObject var model: ProjectsModel
 
@@ -270,20 +308,37 @@ struct ProjectsFilterPopover: View {
                     ForEach(model.knownTags, id: \.self) { Text($0).tag(Optional($0)) }
                 }
             }
-            if model.features.contains(.people) {
-                Picker(words.person, selection: $model.query.person) {
-                    Text("Anyone").tag(String?.none)
-                    Text("Unassigned").tag(Optional(IssueQuery.unassigned))
-                    Divider()
-                    ForEach(model.knownPeople, id: \.self) { Text($0).tag(Optional($0)) }
+            if model.features.contains(.fields) {
+                multi("Type", options: model.knownKinds, selection: $model.query.kinds)
+                multi("Priority", options: model.knownPriorities.map(String.init),
+                      selection: priorityBinding)
+                multi("Area", options: model.knownAreas, selection: $model.query.areas)
+                multi(words.plan, options: model.knownPlans, selection: $model.query.iterations)
+                multi(words.person, options: [IssueQuery.unassigned] + model.knownPeople, selection: $model.query.people,
+                      title: { $0 == IssueQuery.unassigned ? "Unassigned" : $0 })
+            } else {
+                if model.features.contains(.people) {
+                    Picker(words.person, selection: $model.query.person) {
+                        Text("Anyone").tag(String?.none)
+                        Text("Unassigned").tag(Optional(IssueQuery.unassigned))
+                        Divider()
+                        ForEach(model.knownPeople, id: \.self) { Text($0).tag(Optional($0)) }
+                    }
+                }
+                if model.features.contains(.plans) {
+                    Picker(words.plan, selection: $model.query.plan) {
+                        Text("Any \(words.plan)").tag(String?.none)
+                        Text("No \(words.plan)").tag(Optional(IssueQuery.noPlan))
+                        Divider()
+                        ForEach(model.knownPlans, id: \.self) { Text($0).tag(Optional($0)) }
+                    }
                 }
             }
-            if model.features.contains(.plans) {
-                Picker(words.plan, selection: $model.query.plan) {
-                    Text("Any \(words.plan)").tag(String?.none)
-                    Text("No \(words.plan)").tag(Optional(IssueQuery.noPlan))
+            if model.mode == .mine {
+                Picker("Tile", selection: $model.tile) {
+                    Text("Everything").tag(WorkItemTile?.none)
                     Divider()
-                    ForEach(model.knownPlans, id: \.self) { Text($0).tag(Optional($0)) }
+                    ForEach(WorkItemTile.allCases) { Text($0.title).tag(Optional($0)) }
                 }
             }
             HStack {
@@ -295,6 +350,57 @@ struct ProjectsFilterPopover: View {
         .formStyle(.grouped)
         .controlSize(.small)
         .frame(width: 320)
+    }
+
+    private var priorityBinding: Binding<Set<String>> {
+        Binding(get: { Set(model.query.priorities.map(String.init)) },
+                set: { model.query.priorities = Set($0.compactMap(Int.init)) })
+    }
+
+    private func multi(_ title: String, options: [String], selection: Binding<Set<String>>,
+                       title name: @escaping (String) -> String = { $0 }) -> some View {
+        LabeledContent(title) {
+            Menu(selection.wrappedValue.isEmpty ? "Any" : "\(selection.wrappedValue.count) chosen") {
+                ForEach(options, id: \.self) { option in
+                    Toggle(name(option), isOn: Binding(get: { selection.wrappedValue.contains(option) }, set: { on in
+                        if on { selection.wrappedValue.insert(option) } else { selection.wrappedValue.remove(option) }
+                    }))
+                }
+                if !selection.wrappedValue.isEmpty {
+                    Divider()
+                    Button("Clear") { selection.wrappedValue = [] }
+                }
+            }
+            .fixedSize()
+        }
+    }
+}
+
+/// Said when the list could not be read: the reason, and Retry, which signs in
+/// through the app first when it has a way to.
+struct ProjectsLoadErrorBar: View {
+    @ObservedObject var model: ProjectsModel
+
+    var body: some View {
+        if model.isAwaitingSignIn {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for sign-in…").devFont(.callout)
+                Spacer()
+            }
+            .padding(10)
+            .background(Color.accentColor.opacity(0.08))
+            .overlay(alignment: .bottom) { Divider() }
+        } else if model.items.isEmpty, !model.isLoading, let error = model.loadErrors.first {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(error).devFont(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                Button("Retry") { Task { await model.retry() } }
+            }
+            .padding(10)
+            .background(Color.orange.opacity(0.12))
+            .overlay(alignment: .bottom) { Divider() }
+        }
     }
 }
 
@@ -428,10 +534,7 @@ struct WorkItemTable: View {
             .width(min: 40, ideal: 56)
             .customizationID("number")
             TableColumn("Title", value: \.title) { item in
-                HStack(spacing: 6) {
-                    WorkItemIcon(item: item)
-                    Text(item.title).devFont(.body).lineLimit(1).help(item.title)
-                }
+                CopyTitleCell(model: model, item: item)
             }
             .width(min: 220, ideal: 420)
             .customizationID("title")
@@ -458,6 +561,19 @@ struct WorkItemTable: View {
             }
             .width(min: 60, ideal: 90)
             .customizationID("updated")
+            TableColumn("Priority", value: \.sortPriority) { item in
+                Text(item.priority.map(String.init) ?? "").devFont(.body).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .width(min: 40, ideal: 56)
+            .defaultVisibility(model.features.contains(.fields) ? .automatic : .hidden)
+            .customizationID("priority")
+            TableColumn("Area", value: \.sortArea) { item in
+                Text(item.area.map { $0.split(separator: "\\").last.map(String.init) ?? $0 } ?? "")
+                    .devFont(.body).foregroundStyle(.secondary).lineLimit(1).help(item.area ?? "")
+            }
+            .width(min: 70, ideal: 110)
+            .defaultVisibility(model.features.contains(.fields) ? .automatic : .hidden)
+            .customizationID("area")
             TableColumn(words.container, value: \.container) { item in
                 Text(item.container).devFont(.body).foregroundStyle(.secondary)
             }
@@ -474,7 +590,7 @@ struct WorkItemTable: View {
             ForEach(rows) { item in
                 TableRow(item)
                     .draggable(WorkCardDrag(boardKey: "table", cardID: item.id, columnKey: nil, title: item.title,
-                                            url: item.url))
+                                            url: item.url, agentText: model.agentContext(item).text))
             }
         }
         .contextMenu(forSelectionType: WorkItem.ID.self) { ids in
@@ -508,35 +624,3 @@ struct WorkItemTable: View {
         }
     }
 }
-
-/// What an item's context menu and board card offer.
-struct WorkItemMenuItems: View {
-    @ObservedObject var model: ProjectsModel
-    let item: WorkItem
-
-    var body: some View {
-        Button("Open") { model.openLightbox(item.id) }
-        Button("Open in Browser") { WorkLinks.open(item.url) }
-        if model.canOpenLane(on: item) {
-            Button("Open Lane on This \(model.vocabulary.itemNoun)") { model.openLane(on: item) }
-        }
-        if model.features.contains(.closeReopen) {
-            Divider()
-            if item.isOpen {
-                if model.provider.closeReasons(for: item).isEmpty {
-                    Button("Close") { model.close(item, reason: nil) }
-                }
-                ForEach(model.provider.closeReasons(for: item)) { reason in
-                    Button("Close as \(reason.title)") { model.close(item, reason: reason) }
-                }
-            } else {
-                Button("Reopen") { model.reopen(item) }
-            }
-        }
-        Divider()
-        Button("Copy Link") { WorkLinks.copy(item.url, url: item.url) }
-        Button("Copy Reference") { WorkLinks.copy(model.provider.reference(for: item)) }
-        DevAgentMenuItems(model.agentContext(item), send: model.onSendToAgent)
-    }
-}
-
