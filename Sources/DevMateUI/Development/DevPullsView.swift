@@ -58,7 +58,7 @@ struct DevPullsView: View {
         .contextMenu(forSelectionType: DevPullRequest.ID.self) { ids in
             if let pull = rows.first(where: { ids.contains($0.id) }) { DevPullMenuItems(model: model, pull: pull) }
         } primaryAction: { ids in
-            if let pull = rows.first(where: { ids.contains($0.id) }) { DevWeb.open(pull.url) }
+            if let pull = rows.first(where: { ids.contains($0.id) }) { model.openLightbox(.pull(pull)) }
         }
         .onCopyCommand {
             guard let pull = model.pull else { return [] }
@@ -72,7 +72,7 @@ struct DevPullsView: View {
     }
 
     private func row(_ pull: DevPullRequest, showsRepository: Bool) -> some View {
-        DevPullRow(pull: pull, showsRepository: showsRepository, isMine: pull.involves(model.viewer),
+        DevPullRow(pull: pull, showsRepository: showsRepository, isMine: model.isMine(pull),
                    isCheckingOut: model.isCheckingOut(pull))
             .tag(pull.id)
     }
@@ -101,8 +101,9 @@ struct DevPullsView: View {
     private var emptyState: some View {
         if model.pulls.isLoading {
             ProgressView("Reading pull requests…")
-        } else if model.pullsOnlyMine, model.viewer == nil, let problem = model.viewerProblem {
-            ContentUnavailableView("Mine Is Unavailable", systemImage: "person.crop.circle.badge.questionmark",
+        } else if model.pullsOnlyMine || model.pullsOnlyOthers, model.viewers.isEmpty, let problem = model.viewerProblem {
+            ContentUnavailableView(model.pullsOnlyMine ? "Mine Is Unavailable" : "Others Is Unavailable",
+                                   systemImage: "person.crop.circle.badge.questionmark",
                                    description: Text(problem))
         } else {
             ContentUnavailableView("No Open Pull Requests", systemImage: "arrow.triangle.pull",
@@ -155,11 +156,19 @@ struct DevPullsFilterBar: View {
     var body: some View {
         HStack(spacing: 6) {
             if let leading { leading }
-            DevFilterChip(title: "Mine", count: model.viewer == nil ? nil : model.minePullCount,
+            DevHostChips(model: model) { model.pullCount(host: $0) }
+            DevFilterChip(title: "Mine", count: model.viewers.isEmpty ? nil : model.minePullCount,
                           tint: .accentColor, isOn: model.pullsOnlyMine) {
                 model.pullsOnlyMine.toggle()
             }
             .help("Only pull requests I opened or am asked to review")
+            DevFilterChip(title: "Others", count: model.viewers.isEmpty ? nil : model.othersPullCount,
+                          tint: .accentColor, isOn: model.pullsOnlyOthers) {
+                model.pullsOnlyOthers.toggle()
+            }
+            .help("Only pull requests someone else opened")
+            DevRepoFilterMenu(selection: $model.repoFilter, entries: model.repoEntries(model.pulls.value.map(\.repoID)),
+                              hosts: model.hosts)
             sortMenu
             Spacer(minLength: 0)
             Text("\(model.visiblePulls.count) open")
@@ -169,8 +178,8 @@ struct DevPullsFilterBar: View {
                 .lineLimit(1)
                 .fixedSize()
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private var sortMenu: some View {
@@ -224,13 +233,14 @@ public struct DevFilterChip: View {
                     Text("\(count)")
                         .appFont(.caption)
                         .monospacedDigit()
-                        .foregroundStyle(isOn ? Color.white.opacity(0.8) : Color.secondary)
+                        .foregroundStyle(isOn ? Color.white.opacity(0.75) : Color.secondary)
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(isOn ? tint : Color.secondary.opacity(0.12), in: Capsule())
+            .background(isOn ? tint : Color.secondary.opacity(0.1), in: Capsule())
             .foregroundStyle(isOn ? Color.white : Color.primary)
+            .overlay(Capsule().strokeBorder(isOn ? Color.clear : tint.opacity(0.35), lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -313,6 +323,7 @@ struct DevPullMenuItems: View {
     let pull: DevPullRequest
 
     var body: some View {
+        Button("Open in Lightbox") { model.openLightbox(.pull(pull)) }
         Button("Open in Browser") { DevWeb.open(pull.url) }
         Button("Check Out in Lane") { model.checkOutInLane(pull) }
             .disabled(model.isCheckingOut(pull))

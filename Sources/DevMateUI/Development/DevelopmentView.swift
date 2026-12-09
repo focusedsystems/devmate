@@ -58,7 +58,6 @@ public struct DevelopmentView: View {
                         PaneSegmentPicker(selection: $model.segment, segments: model.segments)
                     }
                 } actions: {
-                    if filtersByRepo { paneRepoFilter }
                     if model.segment == .repos { DevelopmentGraphsButton() }
                     model.slots.toolbar()
                 }
@@ -72,13 +71,13 @@ public struct DevelopmentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) { LinkedItemBanner(model: model) }
             .actionErrorBanner($model.actionError)
+            .environment(\.devOpenItem, DevOpenItemAction { [weak model] url in model?.openInLightbox(url) ?? false })
+            .modifier(DevLightboxHost(model: model))
     }
 
     private func submitSearch() {
         if model.segment == .repos { RepoWorkspaceView.submitSearch(model.search, model: model.repos) }
     }
-
-    private var filtersByRepo: Bool { [.commits, .pipelines, .pullRequests].contains(model.segment) }
 
     private func refresh(olderThan age: TimeInterval) {
         if let onRefresh { onRefresh() } else { model.refreshIfOlder(than: age) }
@@ -122,37 +121,8 @@ public struct DevelopmentView: View {
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            if filtersByRepo { repoFilterMenu }
             if model.segment == .repos { DevelopmentGraphsButton() }
             model.slots.toolbar()
-        }
-    }
-
-    private var repoFilterMenu: some View {
-        Menu {
-            repoPicker.pickerStyle(.inline)
-        } label: {
-            Label(model.hostedRepos.first { $0.id == model.repoFilter }?.name ?? "All Repositories",
-                  systemImage: "line.3.horizontal.decrease.circle")
-        }
-        .help("Show one repository or all")
-    }
-
-    /// In the header the pop-up button names the repository it shows.
-    private var paneRepoFilter: some View {
-        repoPicker
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .frame(minWidth: 90, maxWidth: 190)
-            .help("Show one repository or all")
-            .accessibilityLabel("Repository")
-    }
-
-    private var repoPicker: some View {
-        Picker("Repository", selection: $model.repoFilter) {
-            Text("All Repositories").tag(String?.none)
-            Divider()
-            ForEach(model.hostedRepos) { Text($0.remote ?? $0.name).tag(Optional($0.id)) }
         }
     }
 }
@@ -221,6 +191,7 @@ struct DevMarkdown: View {
     let content: String
     let provider: any DevelopmentProvider
     var emptyText = "No description."
+    @Environment(\.devOpenItem) private var openItem
 
     var body: some View {
         if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -233,9 +204,27 @@ struct DevMarkdown: View {
                 .markdownInlineImageProvider(AllowlistedInlineImageProvider(allows: allows))
                 .textSelection(.enabled)
                 .environment(\.openURL, OpenURLAction { url in
-                    ["http", "https"].contains(url.scheme?.lowercased() ?? "") ? .systemAction(url) : .discarded
+                    guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return .discarded }
+                    return openItem(url) ? .handled : .systemAction(url)
                 })
         }
+    }
+}
+
+/// Opens a link to a pull request or run in the lightbox, or says it cannot.
+struct DevOpenItemAction {
+    let handler: @MainActor @Sendable (URL) -> Bool
+    @MainActor func callAsFunction(_ url: URL) -> Bool { handler(url) }
+}
+
+private struct DevOpenItemKey: EnvironmentKey {
+    static let defaultValue = DevOpenItemAction { _ in false }
+}
+
+extension EnvironmentValues {
+    var devOpenItem: DevOpenItemAction {
+        get { self[DevOpenItemKey.self] }
+        set { self[DevOpenItemKey.self] = newValue }
     }
 }
 
@@ -268,8 +257,30 @@ struct DevCommitsView: View {
     @ObservedObject var model: DevelopmentModel
 
     var body: some View {
+        VStack(spacing: 0) {
+            filterBar
+            Divider()
+            table
+        }
+    }
+
+    /// The hosts, the repository menu and when the list was read, as in Pulls
+    /// and Pipelines.
+    private var filterBar: some View {
+        HStack(spacing: 6) {
+            DevHostChips(model: model) { model.commitCount(host: $0) }
+            DevRepoFilterMenu(selection: $model.repoFilter, entries: model.repoEntries(model.commits.value.map(\.repoID)),
+                              hosts: model.hosts)
+            Spacer(minLength: 0)
+            DevCheckedLabel(loadedAt: model.commits.loadedAt, isLoading: model.commits.isLoading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var table: some View {
         let rows = model.visibleCommits
-        Table(rows, selection: $model.selectedCommit) {
+        return Table(rows, selection: $model.selectedCommit) {
             TableColumn("Repository") { (commit: DevCommit) in
                 Text(commit.repo).appFont(.body).foregroundStyle(.secondary)
             }
