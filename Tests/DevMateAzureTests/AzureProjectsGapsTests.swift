@@ -183,3 +183,39 @@ import Testing
         #expect(comments.comments[0].reactions?.first?.isCurrentUserEngaged == true)
     }
 }
+
+@Suite struct AzureTokenOriginTests {
+    let cli = AzureCLI(organization: "https://devops.example.com/example", executable: nil, tokenProvider: { "token" })
+
+    func signed(_ address: String) async throws -> String? {
+        let provider = AzureProjectsProvider(cli: cli, projects: ["Widgets"])
+        return try await provider.authorize(URLRequest(url: URL(string: address)!)).value(forHTTPHeaderField: "Authorization")
+    }
+
+    @Test func tokenGoesOnlyToTheExactHttpsOrigin() async throws {
+        #expect(try await signed("https://devops.example.com/example/_apis/x") == "Bearer token")
+        #expect(try await signed("https://devops.example.com:443/example/_apis/x") == "Bearer token")
+        #expect(try await signed("http://devops.example.com/example/_apis/x") == nil)
+        #expect(try await signed("https://devops.example.com:8443/example/_apis/x") == nil)
+        #expect(try await signed("https://evil-devops.example.com/x") == nil)
+        #expect(try await signed("https://devops.example.com.evil.test/x") == nil)
+        #expect(try await signed("https://example.com/x") == nil)
+    }
+
+    @Test func crossOriginRedirectsAreRefused() async {
+        let task = URLSession.shared.dataTask(with: URLRequest(url: URL(string: "https://devops.example.com/a")!))
+        let guardian = AzureCLI.RedirectGuard()
+        func answer(_ target: String) async -> URLRequest? {
+            await withCheckedContinuation { continuation in
+                guardian.urlSession(.shared, task: task,
+                                    willPerformHTTPRedirection: HTTPURLResponse(url: URL(string: "https://devops.example.com/a")!,
+                                                                                statusCode: 302, httpVersion: nil, headerFields: nil)!,
+                                    newRequest: URLRequest(url: URL(string: target)!)) { continuation.resume(returning: $0) }
+            }
+        }
+        #expect(await answer("https://other.example.net/b") == nil)
+        #expect(await answer("http://devops.example.com/b") == nil)
+        #expect(await answer("https://devops.example.com:9000/b") == nil)
+        #expect(await answer("https://devops.example.com/b") != nil)
+    }
+}
