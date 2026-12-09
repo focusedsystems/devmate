@@ -33,6 +33,7 @@ public struct ProjectsView: View {
 
     public var body: some View {
         placed
+            .focusedSceneValue(\.projectsModel, model)
             .onAppear {
                 model.load()
                 if model.mode == .queries { model.loadQueriesIfStale() }
