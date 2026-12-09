@@ -106,6 +106,12 @@ public protocol ProjectsProvider: Sendable {
 
     func savedQueries() async throws -> [WorkQuerySummary]
     func run(_ query: WorkQuerySummary) async throws -> [WorkItem]
+    /// A query's results with their tree. Without one, `run` as a flat list.
+    func results(of query: WorkQuerySummary) async throws -> WorkQueryResult
+
+    /// The item a web address names, when it is one of this provider's, so a
+    /// link to it can open in the view rather than the browser.
+    func itemReference(for url: URL) -> WorkItemReference?
 }
 
 extension ProjectsProvider {
@@ -144,4 +150,10 @@ extension ProjectsProvider {
     public func run(_ query: WorkQuerySummary) async throws -> [WorkItem] {
         throw ProjectsProviderError("This provider has no saved queries.")
     }
+
+    public func results(of query: WorkQuerySummary) async throws -> WorkQueryResult {
+        WorkQueryResult(items: try await run(query))
+    }
+
+    public func itemReference(for url: URL) -> WorkItemReference? { nil }
 }

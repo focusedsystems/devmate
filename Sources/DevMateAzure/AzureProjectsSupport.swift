@@ -62,12 +62,31 @@ struct AzQuery: Decodable {
     var name: String
     var path: String?
     var isFolder: Bool?
+    var queryType: String?
     var children: [AzQuery]?
+
+    var kind: WorkQueryKind {
+        switch queryType?.lowercased() {
+        case "tree": return .tree
+        case "onehop": return .oneHop
+        default: return .flat
+        }
+    }
+
+    /// The folders above it, such as "Shared Queries/Team".
+    var folder: String? {
+        guard let path, let slash = path.lastIndex(of: "/") else { return nil }
+        let folder = String(path[..<slash])
+        return folder.isEmpty ? nil : folder
+    }
 }
 
 struct AzWiqlResult: Decodable {
     struct Ref: Decodable { var id: Int }
-    struct Relation: Decodable { var target: Ref? }
+    struct Relation: Decodable {
+        var source: Ref?
+        var target: Ref?
+    }
     var workItems: [Ref]?
     var workItemRelations: [Relation]?
 
@@ -76,6 +95,12 @@ struct AzWiqlResult: Decodable {
         var seen = Set<Int>()
         let all = (workItems ?? []).map(\.id) + (workItemRelations ?? []).compactMap { $0.target?.id }
         return all.filter { seen.insert($0).inserted }
+    }
+
+    /// The links of a tree or one-hop query, or nil for a flat one.
+    var links: [(source: Int?, target: Int)]? {
+        guard let relations = workItemRelations, workItems?.isEmpty ?? true else { return nil }
+        return relations.compactMap { relation in relation.target.map { (relation.source?.id, $0.id) } }
     }
 }
 
@@ -180,7 +205,7 @@ extension AzureProjectsProvider {
                         createdAt: raw.date("System.CreatedDate"), updatedAt: raw.date("System.ChangedDate"),
                         closedAt: raw.date("Microsoft.VSTS.Common.ClosedDate"),
                         url: "\(cli.organization)/\(AzureCLI.encode(container))/_workitems/edit/\(raw.id)",
-                        body: raw.text("System.Description").map(plainText))
+                        body: raw.text("System.Description").map(plainText), kind: raw.text("System.WorkItemType"))
     }
 
     /// An iteration path is the node's path without the `Iteration` level

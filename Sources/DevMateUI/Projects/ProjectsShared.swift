@@ -163,6 +163,100 @@ struct WorkStateIcon: View {
     }
 }
 
+/// An item's type as a symbol and colour, for providers whose items have
+/// types. Common type names get their own symbol; any other gets a page.
+enum WorkKindStyle {
+    static func symbol(_ kind: String?) -> String {
+        switch (kind ?? "").lowercased() {
+        case "initiative", "epic": return "crown.fill"
+        case "workstream", "feature": return "trophy.fill"
+        case "deliverable", "user story", "product backlog item", "story": return "checkmark.square.fill"
+        case "task": return "list.clipboard.fill"
+        case "bug": return "ladybug.fill"
+        case "issue", "impediment": return "exclamationmark.triangle.fill"
+        default: return "doc.fill"
+        }
+    }
+
+    static func color(_ kind: String?) -> Color {
+        switch (kind ?? "").lowercased() {
+        case "initiative", "epic", "bug": return .orange
+        case "workstream", "feature": return .purple
+        case "deliverable", "user story", "product backlog item", "story": return .green
+        case "task": return .yellow
+        case "issue", "impediment": return .pink
+        default: return .gray
+        }
+    }
+}
+
+/// The type icon when the item has a type, else its open or closed icon.
+struct WorkItemIcon: View {
+    let item: WorkItem
+
+    var body: some View {
+        if let kind = item.kind {
+            Image(systemName: WorkKindStyle.symbol(kind))
+                .foregroundStyle(WorkKindStyle.color(kind))
+                .help(kind)
+                .accessibilityLabel(kind)
+        } else {
+            WorkStateIcon(item: item)
+        }
+    }
+}
+
+struct WorkKindBadge: View {
+    let kind: String
+
+    var body: some View {
+        Label(kind, systemImage: WorkKindStyle.symbol(kind))
+            .devFont(.caption, weight: .medium)
+            .foregroundStyle(WorkKindStyle.color(kind))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(WorkKindStyle.color(kind).opacity(0.12), in: Capsule())
+    }
+}
+
+/// A state's colour: grey before work starts, blue while it is under way,
+/// orange once resolved, green when done. Unknown open states are blue.
+enum WorkStateColor {
+    static func color(for item: WorkItem) -> Color {
+        switch item.stateName.lowercased() {
+        case "new", "to do", "proposed", "open": return .gray
+        case "active", "in progress", "doing", "committed": return .blue
+        case "resolved", "removed", "cut": return .orange
+        case "closed", "done", "completed": return .green
+        default: return item.isOpen ? .blue : .green
+        }
+    }
+}
+
+/// A coloured dot and the state's name.
+struct WorkStateLabel: View {
+    let item: WorkItem
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(WorkStateColor.color(for: item)).frame(width: 8, height: 8).accessibilityHidden(true)
+            Text(item.stateName).lineLimit(1)
+        }
+    }
+}
+
+struct WorkStateBadge: View {
+    let item: WorkItem
+
+    var body: some View {
+        WorkStateLabel(item: item)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(WorkStateColor.color(for: item).opacity(0.12), in: Capsule())
+            .accessibilityElement(children: .combine)
+    }
+}
+
 /// A dismissible line saying something failed.
 struct ProjectsErrorBanner: View {
     @Binding var message: String?

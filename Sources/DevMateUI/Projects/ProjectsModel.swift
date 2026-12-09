@@ -54,14 +54,20 @@ public struct BoardMoveTarget: Identifiable, Hashable, Sendable {
 @MainActor
 public final class ProjectsModel: ObservableObject {
     public enum Mode: String, CaseIterable, Hashable, Sendable {
+        /// Items assigned to the signed-in person.
         case mine = "Mine"
-        case recent = "Recent"
-        case all = "All"
+        /// Every saved query with its results, grouped by container.
         case queries = "Queries"
+        /// Everything loaded, newest change first.
+        case recent = "Recent"
         case board = "Board"
+        /// The same as Recent. Kept for apps that set it; the view switch
+        /// offers Recent instead.
+        case all = "All"
     }
 
-    /// How long Recent looks back.
+    /// How far back Recent once looked. Recent now shows everything loaded,
+    /// newest change first; this stays for apps that read it.
     public static let recentWindow: TimeInterval = 14 * 24 * 3600
     /// Older than this, showing the list reads it again.
     static let freshness: TimeInterval = 5 * 60
@@ -70,17 +76,17 @@ public final class ProjectsModel: ObservableObject {
 
     public let provider: any ProjectsProvider
     public let configuration: ProjectsConfiguration
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
 
     /// Opens a lane. The only thing it receives is a request the safety layer
     /// built, whose prompt is pasted for the person to read and send.
     public var onOpenLane: ((SafeLaneRequest) -> Void)?
 
-    @Published public private(set) var items: [WorkItem] = []
+    @Published public internal(set) var items: [WorkItem] = []
     @Published public private(set) var isLoading = false
     @Published public private(set) var loadedAt: Date?
     @Published public private(set) var loadErrors: [String] = []
-    @Published public private(set) var currentPerson: String?
+    @Published public internal(set) var currentPerson: String?
 
     @Published public var query: IssueQuery {
         didSet {
@@ -93,7 +99,7 @@ public final class ProjectsModel: ObservableObject {
         didSet {
             defaults.set(mode.rawValue, forKey: key("mode"))
             if mode != .board { lastListMode = mode }
-            if mode == .queries { loadQueries() }
+            if mode == .queries { loadQueriesIfStale() }
         }
     }
     @Published public var grouping: IssueGrouping {
@@ -124,11 +130,11 @@ public final class ProjectsModel: ObservableObject {
             if selectedItemID != oldValue { loadDetail() }
         }
     }
-    @Published public private(set) var detail: WorkItem?
+    @Published public internal(set) var detail: WorkItem?
     @Published public private(set) var links: [WorkLink] = []
     @Published public private(set) var isLoadingDetail = false
     @Published public private(set) var detailError: String?
-    @Published public private(set) var metadata: [String: WorkMetadata] = [:]
+    @Published public internal(set) var metadata: [String: WorkMetadata] = [:]
 
     @Published public private(set) var boards: [WorkBoardSummary] = []
     @Published private var loadedBoards: [String: WorkBoard] = [:]
@@ -136,18 +142,60 @@ public final class ProjectsModel: ObservableObject {
     /// Card moves waiting on the provider, by card id.
     @Published private var pendingCards: [String: PendingCardMove] = [:]
     /// Item changes waiting on the provider, by item id.
-    @Published private var pendingItems: [String: WorkItem] = [:]
+    @Published var pendingItems: [String: WorkItem] = [:]
     @Published public var moveFailure: BoardMoveFailure?
 
-    @Published public private(set) var queries: [WorkQuerySummary] = []
+    @Published public internal(set) var queries: [WorkQuerySummary] = []
+    /// The query last chosen. Every query runs; this one's results are
+    /// `queryResults`.
     @Published public var selectedQueryID: String? {
+        didSet { defaults.set(selectedQueryID, forKey: key("query.selected")) }
+    }
+    /// Each query's results, by query id, as they arrive.
+    @Published public internal(set) var queryRuns: [String: WorkQueryResult] = [:]
+    /// Why a query could not run, by query id.
+    @Published public internal(set) var queryErrors: [String: String] = [:]
+    /// Why the list of queries could not be read.
+    @Published public internal(set) var queriesLoadError: String?
+    @Published public internal(set) var isLoadingQueries = false
+    @Published public internal(set) var queriesLoadedAt: Date?
+    @Published public internal(set) var isRunningQuery = false
+    /// The queries shown open.
+    @Published public var expandedQueryIDs: Set<String> {
+        didSet { defaults.set(expandedQueryIDs.sorted(), forKey: key("queries.expanded")) }
+    }
+    /// How the queries and their groups are ordered.
+    @Published public var queryOrder: WorkQueryOrder {
+        didSet { defaults.set(queryOrder.rawValue, forKey: key("queries.order")) }
+    }
+    @Published public var queryOrderAscending: Bool {
+        didSet { defaults.set(queryOrderAscending, forKey: key("queries.orderAscending")) }
+    }
+    /// The sort on the rows inside each query, or nil for the query's order.
+    @Published public var queryRowSort: WorkQueryRowSort? {
         didSet {
-            defaults.set(selectedQueryID, forKey: key("query.selected"))
-            if selectedQueryID != oldValue { runSelectedQuery() }
+            if let data = try? JSONEncoder().encode(queryRowSort) { defaults.set(data, forKey: key("queries.rowSort")) }
         }
     }
-    @Published public private(set) var queryResults: [WorkItem] = []
-    @Published public private(set) var isRunningQuery = false
+    /// The queries grid's column widths, by column.
+    @Published var queryColumnWidths: [WorkQueryColumn: Double] {
+        didSet {
+            let stored = Dictionary(uniqueKeysWithValues: queryColumnWidths.map { ($0.key.rawValue, $0.value) })
+            defaults.set(stored, forKey: key("queries.widths"))
+        }
+    }
+
+    /// What the lightbox shows and how it got there; nil while it is closed.
+    @Published public internal(set) var lightbox: LightboxHistory<WorkItem.ID>?
+    /// Items the lightbox has read in full, by id.
+    @Published var lightboxItems: [WorkItem.ID: WorkItem] = [:]
+    @Published var lightboxLinks: [WorkItem.ID: [WorkLink]] = [:]
+    @Published var lightboxErrors: [WorkItem.ID: String] = [:]
+    @Published var lightboxLoading: Set<WorkItem.ID> = []
+
+    /// An item the search names by number that no loaded list holds, read
+    /// from the provider.
+    @Published public internal(set) var directHit: WorkItem?
 
     @Published public var actionError: String?
     @Published public private(set) var isWorking = false
@@ -157,11 +205,11 @@ public final class ProjectsModel: ObservableObject {
 
     private struct PendingCardMove { var boardID: String; var columnID: String }
 
-    private var lastListMode: Mode = .all
+    private var lastListMode: Mode = .recent
     private var detailTask: Task<Void, Never>?
     private var boardGenerations: [String: Int] = [:]
     private var loadGeneration = 0
-    private var queryGeneration = 0
+    var queryGeneration = 0
     /// Items changed while a list read was out, whose answer would be older.
     private var changedDuringLoad: Set<String> = []
 
@@ -176,8 +224,11 @@ public final class ProjectsModel: ObservableObject {
         // An app that saved List or Board before the views existed.
         let legacyLayout = defaults.string(forKey: prefix + "layout")
         let savedMode = Mode(rawValue: defaults.string(forKey: prefix + "mode") ?? "")
-        let initialMode = savedMode ?? (legacyLayout == "Board" ? .board : .all)
-        mode = initialMode == .queries && !provider.features.contains(.queries) ? .all : initialMode
+        var initialMode = savedMode ?? (legacyLayout == "Board" ? .board : .recent)
+        if initialMode == .all || (initialMode == .queries && !provider.features.contains(.queries)) {
+            initialMode = .recent
+        }
+        mode = initialMode
         grouping = IssueGrouping(rawValue: defaults.string(forKey: prefix + "grouping") ?? "") ?? .plan
         boardID = defaults.string(forKey: prefix + "board")
             ?? (defaults.object(forKey: prefix + "boardProject") as? Int).map(String.init)
@@ -186,6 +237,16 @@ public final class ProjectsModel: ObservableObject {
         columnCustomization = defaults.data(forKey: prefix + "columns")
             .flatMap { try? JSONDecoder().decode(TableColumnCustomization<WorkItem>.self, from: $0) } ?? .init()
         selectedQueryID = defaults.string(forKey: prefix + "query.selected")
+        expandedQueryIDs = Set(defaults.stringArray(forKey: prefix + "queries.expanded") ?? [])
+        let order = WorkQueryOrder(rawValue: defaults.string(forKey: prefix + "queries.order") ?? "") ?? .default
+        queryOrder = order
+        queryOrderAscending = defaults.object(forKey: prefix + "queries.orderAscending") as? Bool ?? order.defaultAscending
+        queryRowSort = defaults.data(forKey: prefix + "queries.rowSort")
+            .flatMap { try? JSONDecoder().decode(WorkQueryRowSort?.self, from: $0) } ?? nil
+        let widths = defaults.dictionary(forKey: prefix + "queries.widths") as? [String: Double] ?? [:]
+        queryColumnWidths = Dictionary(uniqueKeysWithValues: widths.compactMap { name, width in
+            WorkQueryColumn(rawValue: name).map { ($0, width) }
+        })
         if let data = defaults.data(forKey: prefix + "commentDrafts"),
            let saved = try? JSONDecoder().decode([String: String].self, from: data) {
             commentDrafts = saved
@@ -203,15 +264,17 @@ public final class ProjectsModel: ObservableObject {
 
     static let cacheKey = "projects.items"
 
-    private func key(_ name: String) -> String { configuration.defaultsPrefix + name }
+    func key(_ name: String) -> String { configuration.defaultsPrefix + name }
 
     // MARK: What shows
 
     public var vocabulary: ProjectsVocabulary { provider.vocabulary }
     public var features: ProjectFeatures { provider.features }
 
+    /// The view switch: Mine, Queries when the provider has them, Recent
+    /// and Board.
     public var availableModes: [Mode] {
-        Mode.allCases.filter { $0 != .queries || features.contains(.queries) }
+        [.mine, .queries, .recent, .board].filter { $0 != .queries || features.contains(.queries) }
     }
 
     /// Every item, with changes still on their way shown as if landed.
@@ -229,12 +292,9 @@ public final class ProjectsModel: ObservableObject {
         case .mine:
             guard let me = currentPerson else { return [] }
             base = displayedItems.filter { $0.people.contains { $0.id == me } }
-        case .recent:
-            let cutoff = now.addingTimeInterval(-Self.recentWindow)
-            base = displayedItems.filter { ($0.updatedAt ?? .distantPast) >= cutoff }
         case .queries:
-            base = queryResults
-        case .all, .board:
+            base = queryItems
+        case .recent, .all, .board:
             base = displayedItems
         }
         return query.apply(base)
@@ -242,7 +302,7 @@ public final class ProjectsModel: ObservableObject {
 
     public var selectedItem: WorkItem? {
         guard let id = selectedItemID else { return nil }
-        return pendingItems[id] ?? items.first { $0.id == id } ?? queryResults.first { $0.id == id }
+        return pendingItems[id] ?? items.first { $0.id == id } ?? queryItem(id)
     }
 
     /// The selected item with its body and comments when they have been read.
@@ -313,7 +373,7 @@ public final class ProjectsModel: ObservableObject {
         guard loadedAt.map({ Date().timeIntervalSince($0) > age }) ?? true else { return }
         load(force: true)
         if detail != nil { loadDetail() }
-        if mode == .queries { loadQueries() }
+        if mode == .queries { loadQueriesIfStale() }
     }
 
     public func load(force: Bool = false) {
@@ -480,50 +540,6 @@ public final class ProjectsModel: ObservableObject {
         if isLoading { changedDuringLoad.insert(value.id) }
     }
 
-    // MARK: Queries
-
-    public func loadQueries() {
-        guard features.contains(.queries) else { return }
-        let provider = provider
-        Task {
-            do {
-                queries = try await provider.savedQueries()
-                if let id = selectedQueryID, !queries.contains(where: { $0.id == id }) {
-                    selectedQueryID = nil
-                } else if selectedQueryID == nil {
-                    selectedQueryID = queries.first?.id
-                } else {
-                    runSelectedQuery()
-                }
-            } catch {
-                actionError = error.localizedDescription
-            }
-        }
-    }
-
-    private func runSelectedQuery() {
-        queryGeneration += 1
-        let generation = queryGeneration
-        guard let id = selectedQueryID, let selected = queries.first(where: { $0.id == id }) else {
-            queryResults = []
-            isRunningQuery = false
-            return
-        }
-        isRunningQuery = true
-        let provider = provider
-        Task {
-            do {
-                let rows = try await provider.run(selected)
-                guard generation == queryGeneration else { return }
-                queryResults = rows
-            } catch {
-                guard generation == queryGeneration else { return }
-                actionError = error.localizedDescription
-            }
-            if generation == queryGeneration { isRunningQuery = false }
-        }
-    }
-
     // MARK: Changing items
 
     /// Sends a change, then reads the item again. Returns false when it failed.
@@ -542,6 +558,7 @@ public final class ProjectsModel: ObservableObject {
     }
 
     private func reread(_ item: WorkItem, fallback: WorkItem?) async {
+        if lightbox?.current == item.id { loadLightboxItem(item.id) }
         if selectedItemID == item.id {
             loadDetail()
             if let fallback { store(fallback) }
@@ -552,7 +569,7 @@ public final class ProjectsModel: ObservableObject {
         }
     }
 
-    private func store(_ value: WorkItem) {
+    func store(_ value: WorkItem) {
         guard let index = items.firstIndex(where: { $0.id == value.id }) else { return }
         items[index] = value.summary
         if isLoading { changedDuringLoad.insert(value.id) }
@@ -623,8 +640,8 @@ public final class ProjectsModel: ObservableObject {
             items.insert(summary, at: 0)
             if isLoading { changedDuringLoad.insert(summary.id) }
             if !query.matches(summary) { query = IssueQuery(state: summary.isOpen ? .open : .all) }
-            if mode == .mine, !summary.people.contains(where: { $0.id == currentPerson }) { mode = .all }
-            if mode == .queries { mode = .all }
+            if mode == .mine, !summary.people.contains(where: { $0.id == currentPerson }) { mode = .recent }
+            if mode == .queries { mode = .recent }
             selectedItemID = summary.id
             return true
         } catch {
@@ -866,7 +883,7 @@ public final class ProjectsModel: ObservableObject {
 /// The table's sort, kept as a column name and a direction.
 struct WorkItemSort: Equatable, Sendable {
     enum Column: String, CaseIterable, Sendable {
-        case number, title, container, plan, updated
+        case number, title, container, plan, updated, state, tags, people
     }
 
     var column: Column = .updated
@@ -895,6 +912,9 @@ struct WorkItemSort: Equatable, Sendable {
         case .container: return KeyPathComparator(\WorkItem.container, order: order)
         case .plan: return KeyPathComparator(\WorkItem.sortPlan, order: order)
         case .updated: return KeyPathComparator(\WorkItem.sortUpdated, order: order)
+        case .state: return KeyPathComparator(\WorkItem.stateName, order: order)
+        case .tags: return KeyPathComparator(\WorkItem.sortTags, order: order)
+        case .people: return KeyPathComparator(\WorkItem.sortPeople, order: order)
         }
     }
 
@@ -905,6 +925,9 @@ struct WorkItemSort: Equatable, Sendable {
         case \WorkItem.title: column = .title
         case \WorkItem.container: column = .container
         case \WorkItem.sortPlan: column = .plan
+        case \WorkItem.stateName: column = .state
+        case \WorkItem.sortTags: column = .tags
+        case \WorkItem.sortPeople: column = .people
         default: column = .updated
         }
     }
@@ -913,4 +936,6 @@ struct WorkItemSort: Equatable, Sendable {
 extension WorkItem {
     var sortUpdated: Date { updatedAt ?? .distantPast }
     var sortPlan: String { plan?.title ?? "" }
+    var sortTags: String { tags.first?.name ?? "" }
+    var sortPeople: String { people.first?.display ?? "" }
 }

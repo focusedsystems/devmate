@@ -107,13 +107,17 @@ public struct WorkItem: Codable, Hashable, Sendable, Identifiable {
     /// Only once the item has been read in full.
     public var body: String?
     public var comments: [WorkComment]?
+    /// The provider's own type for the item, such as "Bug" or "Epic", when it
+    /// has types.
+    public var kind: String?
 
     public var id: String { "\(container)#\(number)" }
 
     public init(container: String, number: Int, title: String, isOpen: Bool = true, stateName: String? = nil,
                 resolution: Resolution? = nil, author: WorkPerson? = nil, tags: [WorkTag] = [],
                 people: [WorkPerson] = [], plan: WorkPlan? = nil, createdAt: Date? = nil, updatedAt: Date? = nil,
-                closedAt: Date? = nil, url: String = "", body: String? = nil, comments: [WorkComment]? = nil) {
+                closedAt: Date? = nil, url: String = "", body: String? = nil, comments: [WorkComment]? = nil,
+                kind: String? = nil) {
         self.container = container
         self.number = number
         self.title = title
@@ -130,6 +134,7 @@ public struct WorkItem: Codable, Hashable, Sendable, Identifiable {
         self.url = url
         self.body = body
         self.comments = comments
+        self.kind = kind
     }
 
     /// The item without its body and comments, as lists hold it.
@@ -336,9 +341,56 @@ public struct WorkBoard: Codable, Hashable, Sendable, Identifiable {
 public struct WorkQuerySummary: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var title: String
+    /// The container it belongs to, which the queries list groups by. When
+    /// nil the list groups it by where most of its results come from.
+    public var container: String?
+    public var kind: WorkQueryKind
+    /// The folder it is kept in, such as "Shared Queries/Team".
+    public var folder: String?
+    /// Where "Open in Browser" goes.
+    public var url: String?
 
-    public init(id: String, title: String) {
+    public init(id: String, title: String, container: String? = nil, kind: WorkQueryKind = .flat,
+                folder: String? = nil, url: String? = nil) {
         self.id = id
         self.title = title
+        self.container = container
+        self.kind = kind
+        self.folder = folder
+        self.url = url
+    }
+
+    enum CodingKeys: String, CodingKey { case id, title, container, kind, folder, url }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        container = try values.decodeIfPresent(String.self, forKey: .container)
+        kind = try values.decodeIfPresent(WorkQueryKind.self, forKey: .kind) ?? .flat
+        folder = try values.decodeIfPresent(String.self, forKey: .folder)
+        url = try values.decodeIfPresent(String.self, forKey: .url)
+    }
+}
+
+/// Which item a link names: a container and a number.
+public struct WorkItemReference: Codable, Hashable, Sendable {
+    public var container: String
+    public var number: Int
+
+    public init(container: String, number: Int) {
+        self.container = container
+        self.number = number
+    }
+
+    /// The `WorkItem.id` it names.
+    public var id: WorkItem.ID { "\(container)#\(number)" }
+
+    /// Reads a `WorkItem.id` back.
+    public init?(id: WorkItem.ID) {
+        guard let hash = id.lastIndex(of: "#"), let number = Int(id[id.index(after: hash)...]) else { return nil }
+        let container = String(id[..<hash])
+        guard !container.isEmpty else { return nil }
+        self.init(container: container, number: number)
     }
 }

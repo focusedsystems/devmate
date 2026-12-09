@@ -142,6 +142,49 @@ import Testing
         #expect(provider.laneProvider == .azureDevOps)
         #expect(provider.vocabulary.plan == "Iteration")
     }
+
+    @Test func savedQueriesCarryTheirKindFolderAndAddress() throws {
+        let roots = try AzureJSON.decode(AzList<AzQuery>.self, from: """
+        {"value":[{"id":"f","name":"Shared Queries","isFolder":true,"children":[
+        {"id":"q1","name":"Active","path":"Shared Queries/Team/Active","queryType":"tree"},
+        {"id":"q2","name":"Links","path":"Shared Queries/Links","queryType":"oneHop"}]},
+        {"id":"q3","name":"Mine","path":"Mine"}]}
+        """).value
+        let summaries = AzureProjectsProvider.flatten(roots).map { AzureProjectsProvider.summary($0, project: "Widgets", cli: cli) }
+        #expect(summaries.map(\.kind) == [.tree, .oneHop, .flat])
+        #expect(summaries.map(\.folder) == ["Shared Queries/Team", "Shared Queries", nil])
+        #expect(summaries.map(\.title) == ["Active", "Links", "Mine"])
+        #expect(summaries.allSatisfy { $0.container == "Widgets" })
+        #expect(summaries[0].id == "Widgets|q1")
+        #expect(summaries[0].url == "https://devops.example.com/example/Widgets/_queries/query/q1/")
+    }
+
+    @Test func aTreeQueryKeepsItsLinks() throws {
+        let tree = try AzureJSON.decode(AzWiqlResult.self, from: """
+        {"workItemRelations":[{"target":{"id":1}},{"source":{"id":1},"target":{"id":2}},{"source":{"id":2},"target":{"id":3}}]}
+        """)
+        let links = try #require(tree.links)
+        #expect(links.map(\.target) == [1, 2, 3])
+        #expect(links.map(\.source) == [nil, 1, 2])
+        let flat = try AzureJSON.decode(AzWiqlResult.self, from: #"{"workItems":[{"id":1}]}"#)
+        #expect(flat.links == nil)
+    }
+
+    @Test func aWorkItemCarriesItsType() throws {
+        let raw = try AzureJSON.decode(AzWorkItem.self, from: #"{"id":5,"fields":{"System.Title":"t","System.WorkItemType":"Bug"}}"#)
+        #expect(AzureProjectsProvider.workItem(raw, workflow: workflow, cli: cli, project: "p").kind == "Bug")
+    }
+
+    @Test func aWorkItemLinkNamesItsItem() {
+        let organization = cli.organization
+        let link = URL(string: "https://devops.example.com/example/Team%20Widgets/_workitems/edit/42")!
+        #expect(AzureProjectsProvider.itemReference(for: link, organization: organization)
+            == WorkItemReference(container: "Team Widgets", number: 42))
+        #expect(AzureProjectsProvider.itemReference(for: URL(string: "https://devops.example.com/other/P/_workitems/edit/1")!,
+                                                    organization: organization) == nil)
+        #expect(AzureProjectsProvider.itemReference(for: URL(string: "https://devops.example.com/example/P/_git/repo")!,
+                                                    organization: organization) == nil)
+    }
 }
 
 @Suite struct AzureQuotingTests {

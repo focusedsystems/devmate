@@ -238,7 +238,7 @@ public struct AzureProjectsProvider: ProjectsProvider {
     // MARK: Queries
 
     public func savedQueries() async throws -> [WorkQuerySummary] {
-        let projects = projects
+        let projects = projects, cli = cli
         return await withTaskGroup(of: [WorkQuerySummary].self) { group in
             for project in projects {
                 group.addTask {
@@ -246,16 +246,55 @@ public struct AzureProjectsProvider: ProjectsProvider {
                         try $0.decode(AzList<AzQuery>.self, project: project, path: "wit/queries",
                                       query: [("$depth", "2")]).value
                     }
-                    return Self.flatten(roots ?? []).map {
-                        WorkQuerySummary(id: "\(project)|\($0.id)",
-                                         title: projects.count > 1 ? "\(project): \($0.path ?? $0.name)" : ($0.path ?? $0.name))
-                    }
+                    return Self.flatten(roots ?? []).map { Self.summary($0, project: project, cli: cli) }
                 }
             }
-            var all: [WorkQuerySummary] = []
-            for await rows in group { all += rows }
-            return all.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            var found: [String: [WorkQuerySummary]] = [:]
+            for await rows in group {
+                if let project = rows.first?.container { found[project] = rows }
+            }
+            // Each project's queries in the order it keeps them.
+            return projects.flatMap { found[$0] ?? [] }
         }
+    }
+
+    static func summary(_ query: AzQuery, project: String, cli: AzureCLI) -> WorkQuerySummary {
+        WorkQuerySummary(id: "\(project)|\(query.id)", title: query.name, container: project, kind: query.kind,
+                         folder: query.folder,
+                         url: "\(cli.organization)/\(AzureCLI.encode(project))/_queries/query/\(AzureCLI.encode(query.id))/")
+    }
+
+    /// The most rows one query reads.
+    static let queryRowLimit = 500
+
+    public func results(of query: WorkQuerySummary) async throws -> WorkQueryResult {
+        let (project, queryID) = try Self.split(query.id)
+        let workflow = workflow
+        return try await off { cli in
+            let result = try cli.decode(AzWiqlResult.self, project: project, path: "wit/wiql/\(AzureCLI.encode(queryID))")
+            let ids = result.ids
+            let read = Array(ids.prefix(Self.queryRowLimit))
+            let items = try Self.read(read, project: project, fields: Self.listFields, workflow: workflow, cli: cli)
+            let truncated = ids.count > read.count
+            guard let links = result.links else { return WorkQueryResult(items: items, truncated: truncated) }
+            let byNumber = Dictionary(items.map { ($0.number, $0) }, uniquingKeysWith: { first, _ in first })
+            return WorkQueryResult.tree(links: links, items: byNumber, truncated: truncated)
+        }
+    }
+
+    /// `<organization>/<project>/_workitems/edit/<number>`, in this
+    /// provider's organization.
+    public func itemReference(for url: URL) -> WorkItemReference? {
+        Self.itemReference(for: url, organization: cli.organization)
+    }
+
+    static func itemReference(for url: URL, organization: String) -> WorkItemReference? {
+        let address = url.absoluteString
+        guard address.lowercased().hasPrefix(organization.lowercased() + "/") else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard let marker = parts.firstIndex(of: "_workitems"), marker >= 1, parts.count > marker + 2,
+              parts[marker + 1] == "edit", let number = Int(parts[marker + 2]) else { return nil }
+        return WorkItemReference(container: parts[marker - 1], number: number)
     }
 
     public func run(_ query: WorkQuerySummary) async throws -> [WorkItem] {
