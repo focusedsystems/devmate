@@ -119,21 +119,32 @@ public struct AzureCLI: Sendable {
         url?.scheme?.lowercased() == "https" && Self.sameOrigin(url, URL(string: organization))
     }
 
-    /// Refuses any redirect to another origin, so a redirect cannot carry the
-    /// Authorization header away.
+    /// Keeps the Authorization header from leaving the origin it was meant for.
+    /// A redirect to the same https origin keeps it; a redirect anywhere else
+    /// (another host, port or scheme) is followed without it, so a log that
+    /// Azure DevOps hands off to storage still loads but never sees the token.
     final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         static func allows(from: URL?, to: URL?) -> Bool {
             AzureCLI.sameOrigin(from, to) && to?.scheme?.lowercased() == "https"
         }
 
+        /// The request to follow for a redirect from `from`.
+        static func follow(_ request: URLRequest, from: URL?) -> URLRequest {
+            guard !allows(from: from, to: request.url) else { return request }
+            var stripped = request
+            stripped.setValue(nil, forHTTPHeaderField: "Authorization")
+            return stripped
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(Self.allows(from: task.originalRequest?.url, to: request.url) ? request : nil)
+            completionHandler(Self.follow(request, from: task.originalRequest?.url))
         }
     }
 
-    /// The session every token-carrying request uses.
-    static let tokenSession = URLSession(configuration: .ephemeral, delegate: RedirectGuard(), delegateQueue: nil)
+    /// The session every token-carrying request uses. Its redirects never
+    /// carry the Authorization header to another origin.
+    public static let tokenSession = URLSession(configuration: .ephemeral, delegate: RedirectGuard(), delegateQueue: nil)
 
     private final class Reply: @unchecked Sendable {
         var data = Data()
