@@ -18,6 +18,7 @@ struct DevCommitsView: View {
             VStack(spacing: 0) {
                 filterBar
                 Divider()
+                if !model.commits.failedEntirely { DevSourceErrorBanner(errors: model.commits.errors) }
                 list
             }
         } trailing: {

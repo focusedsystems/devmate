@@ -17,6 +17,7 @@ struct DevPullsView: View {
             VStack(spacing: 0) {
                 DevPullsFilterBar(model: model, leading: leadingFilters)
                 Divider()
+                if !model.pulls.failedEntirely { DevSourceErrorBanner(errors: model.pulls.errors) }
                 list
             }
         } trailing: {

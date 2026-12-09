@@ -14,6 +14,7 @@ struct DevPipelinesView: View {
             VStack(spacing: 0) {
                 filterBar
                 Divider()
+                if !model.runs.failedEntirely { DevSourceErrorBanner(errors: model.runs.errors) }
                 list
             }
         } trailing: {
