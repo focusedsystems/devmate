@@ -222,6 +222,14 @@ public final class DevelopmentModel: ObservableObject {
     /// Folders the Skills list reads besides the repositories and the
     /// person's own, such as shared agent setup. Takes effect at the next read.
     public var extraSkillFolders: [SkillCatalog.ExtraFolder] = []
+
+    /// Replaces the extra skill folders and reads Skills again when it has
+    /// been read, so a change made in Settings shows at once.
+    public func setExtraSkillFolders(_ folders: [SkillCatalog.ExtraFolder]) {
+        guard folders != extraSkillFolders else { return }
+        extraSkillFolders = folders
+        if skills.loadedAt != nil || segment == .skills { loadSkills(force: true) }
+    }
     /// Reads Commits only back to this long ago, when set.
     public var commitWindow: TimeInterval?
     /// Keeps Pipelines reads bounded: a quick cadence while runs are going
@@ -821,7 +829,32 @@ public final class DevelopmentModel: ObservableObject {
     /// person has narrowed the list.
     var showsLinkedItem: Bool { repoFilter == nil && needle.isEmpty }
 
+    // MARK: Graph filters
+
+    /// The bucket each list is narrowed to by a click in its graphs, by segment.
+    @Published public internal(set) var chartFilters: [Segment: DevChartFilter] = [:]
+
+    /// The open segment's graph filter.
+    public var chartFilter: DevChartFilter? { chartFilters[segment] }
+
+    /// A click on a bar or wedge: narrows the segment's list to it, or shows
+    /// everything again when it is the bucket already chosen.
+    public func toggleChartFilter(_ filter: DevChartFilter, in segment: Segment) {
+        chartFilters[segment] = chartFilters[segment] == filter ? nil : filter
+    }
+
+    public func clearChartFilter(in segment: Segment) {
+        if chartFilters[segment] != nil { chartFilters[segment] = nil }
+    }
+
+    /// Commits the list shows: the graphs' rows, narrowed to any bucket clicked.
     var visibleCommits: [DevCommit] {
+        guard let filter = chartFilters[.commits] else { return chartCommits }
+        return chartCommits.filter { filter.matches($0) }
+    }
+
+    /// Commits the graphs chart: every filter but the graph's own.
+    var chartCommits: [DevCommit] {
         let hosts = repoHosts
         var rows = commits.value.filter { commit in
             matchesHost(commit.repoID, in: hosts) && matchesRepo(commit.repoID) && (needle.isEmpty
@@ -834,6 +867,11 @@ public final class DevelopmentModel: ObservableObject {
     }
 
     var visibleRuns: [DevPipelineRun] {
+        guard let filter = chartFilters[.pipelines] else { return chartRuns }
+        return chartRuns.filter { filter.matches($0) }
+    }
+
+    var chartRuns: [DevPipelineRun] {
         let latest = latestRunIDs(in: scopedRuns)
         var rows = scopedRuns.filter { run in
             (runFilter.map { matches(run, filter: $0, latest: latest) } ?? true) && Self.matches(run, needle: needle)
@@ -919,6 +957,12 @@ public final class DevelopmentModel: ObservableObject {
     }
 
     var visiblePulls: [DevPullRequest] {
+        guard let filter = chartFilters[.pullRequests] else { return chartPulls }
+        let now = Date()
+        return chartPulls.filter { filter.matches($0, now: now) }
+    }
+
+    var chartPulls: [DevPullRequest] {
         let hosts = repoHosts
         var rows = pulls.value.filter { pull in
             matchesHost(pull.repoID, in: hosts) && matchesRepo(pull.repoID) && Self.matches(pull, needle: needle)
@@ -1016,6 +1060,11 @@ public final class DevelopmentModel: ObservableObject {
     }
 
     var visibleSkills: [SkillCatalog.Skill] {
+        guard let filter = chartFilters[.skills] else { return chartSkills }
+        return chartSkills.filter { filter.matches($0) }
+    }
+
+    var chartSkills: [SkillCatalog.Skill] {
         skills.value.filter { skill in
             needle.isEmpty || skill.name.lowercased().contains(needle)
                 || skill.description.lowercased().contains(needle) || skill.source.lowercased().contains(needle)

@@ -90,6 +90,7 @@ extension ProjectsModel {
         let wantsLinks = features.contains(.linkedPullRequests)
         let wantsRelations = features.contains(.relations)
         let wantsSchema = features.contains(.fields)
+        let wantsAttachments = features.contains(.attachments)
         Task {
             do {
                 let full = try await provider.item(container: reference.container, number: reference.number)
@@ -97,6 +98,7 @@ extension ProjectsModel {
                 lightboxItems[id] = full
                 lightboxLinks[id] = found
                 if wantsRelations { lightboxRelations[id] = (try? await provider.relations(for: full)) ?? [] }
+                if wantsAttachments { lightboxAttachments[id] = (try? await provider.attachments(for: full)) ?? [] }
                 if wantsSchema, let schema = try? await provider.fieldSchema(for: full) { fieldSchemas[id] = schema }
                 store(full)
             } catch {

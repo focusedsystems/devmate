@@ -57,7 +57,7 @@ public enum SkillCatalog {
 
     /// A folder an app adds to what is scanned, such as one holding agent
     /// setup shared by many repositories. Each path is relative to `folder`.
-    public struct ExtraFolder: Hashable, Sendable {
+    public struct ExtraFolder: Hashable, Sendable, Codable, Identifiable {
         /// The heading its entries are listed under.
         public var source: String
         public var folder: URL
@@ -67,6 +67,8 @@ public enum SkillCatalog {
         public var hooks: [String]
         /// Markdown files, or folders of them, that state standards.
         public var standards: [String]
+        /// The folder's path, which a list keys it by.
+        public var id: String { folder.path }
 
         public init(source: String, folder: URL, skills: [String] = ["skills"], hooks: [String] = ["githooks"],
                     standards: [String] = ["AGENTS.shared.md", "scopes"]) {

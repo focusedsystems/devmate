@@ -139,6 +139,10 @@ public final class ProjectsModel: ObservableObject {
     /// Each item's fields, by item id, as the provider describes them.
     @Published public internal(set) var fieldSchemas: [WorkItem.ID: [WorkFieldDescriptor]] = [:]
     @Published var lightboxRelations: [WorkItem.ID: [WorkRelation]] = [:]
+    /// Each lightbox item's attachments, by item id.
+    @Published var lightboxAttachments: [WorkItem.ID: [WorkAttachment]] = [:]
+    /// Attachments being downloaded, by attachment id.
+    @Published public internal(set) var downloadingAttachments: Set<WorkAttachment.ID> = []
     /// Edit-all mode in the detail, with Save All and Cancel.
     @Published public var editingAllFields = false
     /// The item a Create Branch sheet is open for.
