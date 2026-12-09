@@ -53,7 +53,7 @@ public struct AzureRunDetail: RunDetailProvider {
     public static let defaultLogLimit = 4_000_000
 
     public init(organization: String, project: String, buildID: Int, logLimit: Int = AzureRunDetail.defaultLogLimit,
-                token: @escaping AzureTokenProvider, session: URLSession = .shared) {
+                token: @escaping AzureTokenProvider, session: URLSession = AzureCLI.tokenSession) {
         self.logLimit = logLimit
         self.organization = AzureCLI.normalized(organization)
         self.project = project
@@ -71,9 +71,19 @@ public struct AzureRunDetail: RunDetailProvider {
         return url
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
+    /// The request with the sign-in attached, refused unless it goes to the
+    /// organisation's exact https origin.
+    func signed(_ request: URLRequest) async throws -> URLRequest {
+        guard cli.mayCarryToken(to: request.url) else {
+            throw RunDetailError("A sign-in token is only sent to the organisation over https.")
+        }
         var request = request
         request.setValue("Bearer \(try await token())", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    private func send(_ request: URLRequest) async throws -> Data {
+        let request = try await signed(request)
         let (data, response) = try await session.data(for: request)
         try Self.check(response)
         return data
@@ -215,7 +225,7 @@ public struct AzureRunDetail: RunDetailProvider {
         guard let logID = step?.logID ?? (step == nil ? job.logID : nil), !logID.isEmpty else { return "" }
         var request = URLRequest(url: try address("build/builds/\(buildID)/logs/\(logID)", apiVersion: "7.0"))
         request.setValue("text/plain", forHTTPHeaderField: "Accept")
-        request.setValue("Bearer \(try await token())", forHTTPHeaderField: "Authorization")
+        request = try await signed(request)
         // Streamed, so a log of any size is never held whole in memory.
         let (bytes, response) = try await session.bytes(for: request)
         try Self.check(response)

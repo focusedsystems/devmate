@@ -200,21 +200,37 @@ import Testing
         #expect(try await signed("https://example.com/x") == nil)
     }
 
-    @Test func crossOriginRedirectsAreRefused() async {
+    @Test func crossOriginRedirectsDropTheAuthorizationHeader() async {
         let task = URLSession.shared.dataTask(with: URLRequest(url: URL(string: "https://devops.example.com/a")!))
         let guardian = AzureCLI.RedirectGuard()
         func answer(_ target: String) async -> URLRequest? {
-            await withCheckedContinuation { continuation in
+            var next = URLRequest(url: URL(string: target)!)
+            next.setValue("Bearer token", forHTTPHeaderField: "Authorization")
+            return await withCheckedContinuation { continuation in
                 guardian.urlSession(.shared, task: task,
                                     willPerformHTTPRedirection: HTTPURLResponse(url: URL(string: "https://devops.example.com/a")!,
                                                                                 statusCode: 302, httpVersion: nil, headerFields: nil)!,
-                                    newRequest: URLRequest(url: URL(string: target)!)) { continuation.resume(returning: $0) }
+                                    newRequest: next) { continuation.resume(returning: $0) }
             }
         }
-        #expect(await answer("https://other.example.net/b") == nil)
-        #expect(await answer("http://devops.example.com/b") == nil)
-        #expect(await answer("https://devops.example.com:9000/b") == nil)
-        #expect(await answer("https://devops.example.com/b") != nil)
+        for target in ["https://other.example.net/b", "http://devops.example.com/b", "https://devops.example.com:9000/b"] {
+            let followed = await answer(target)
+            #expect(followed?.url?.absoluteString == target)
+            #expect(followed?.value(forHTTPHeaderField: "Authorization") == nil)
+        }
+        #expect(await answer("https://devops.example.com/b")?.value(forHTTPHeaderField: "Authorization") == "Bearer token")
+    }
+
+    @Test func runDetailSignsOnlyTheExactHttpsOrigin() async throws {
+        let detail = AzureRunDetail(organization: "https://devops.example.com/example", project: "app", buildID: 1,
+                                    token: { "token" })
+        func header(_ address: String) async -> String? {
+            try? await detail.signed(URLRequest(url: URL(string: address)!)).value(forHTTPHeaderField: "Authorization")
+        }
+        #expect(await header("https://devops.example.com/example/_apis/x") == "Bearer token")
+        #expect(await header("http://devops.example.com/example/_apis/x") == nil)
+        #expect(await header("https://devops.example.com:8443/example/_apis/x") == nil)
+        #expect(await header("https://other.example.net/x") == nil)
     }
 }
 
