@@ -141,6 +141,12 @@ public struct DevPullRequest: Codable, Hashable, Identifiable, Sendable {
         return people.contains { viewer.names.contains($0) }
     }
 
+    /// Whether `viewer` opened it. Names are compared without case.
+    public func isAuthored(by viewer: DevViewer?) -> Bool {
+        guard let viewer, let author = author?.lowercased() else { return false }
+        return viewer.names.contains(author)
+    }
+
     public init(repoID: String, repo: String, number: Int, title: String, author: String?, headBranch: String?,
                 baseBranch: String?, isDraft: Bool, checks: DevChecks, review: DevReviewState, updatedAt: Date?,
                 url: String, reviewers: [String]? = nil) {
