@@ -8,15 +8,34 @@ public struct GitHubCLIError: LocalizedError, Sendable {
 }
 
 /// Everything an app asks GitHub goes through the `gh` the person is signed
-/// in to. DevMate keeps no token of its own. Every call blocks, so callers
-/// run them off the main thread.
+/// in to. DevMate stores no token. An app that holds its own can supply it
+/// through `tokenProvider`, which is asked on every call and whose answer is
+/// passed to `gh` as `GH_TOKEN` and nowhere else. Every call blocks, so
+/// callers run them off the main thread.
 public struct GitHubCLI: Sendable {
     public var owner: String
     public var executable: String?
+    private let tokenProvider: (@Sendable () -> String?)?
 
-    public init(owner: String, executable: String? = ProcessRunner.find("gh")) {
+    public init(owner: String, executable: String? = ProcessRunner.find("gh"),
+                tokenProvider: (@Sendable () -> String?)? = nil) {
         self.owner = owner
         self.executable = executable
+        self.tokenProvider = tokenProvider
+    }
+
+    func with(tokenProvider: @escaping @Sendable () -> String?) -> GitHubCLI {
+        GitHubCLI(owner: owner, executable: executable, tokenProvider: tokenProvider)
+    }
+
+    /// The environment added to every `gh` call: `base`, with `GH_TOKEN` over
+    /// it when the token source gives a non-empty token.
+    func environment(merging base: [String: String] = [:]) -> [String: String] {
+        var environment = base
+        if let token = tokenProvider?()?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            environment["GH_TOKEN"] = token
+        }
+        return environment
     }
 
     public func slug(_ repo: String) -> String { "\(owner)/\(repo)" }
@@ -27,8 +46,8 @@ public struct GitHubCLI: Sendable {
     public func run(_ arguments: [String], directory: URL? = nil, timeout: TimeInterval = 40,
                     outputLimit: Int? = nil) throws -> String {
         guard let executable else { throw GitHubCLIError("The GitHub CLI (gh) is not installed.") }
-        guard let result = ProcessRunner.run(executable, arguments, directory: directory, timeout: timeout,
-                                             outputLimit: outputLimit) else {
+        guard let result = ProcessRunner.run(executable, arguments, directory: directory, environment: environment(),
+                                             timeout: timeout, outputLimit: outputLimit) else {
             throw GitHubCLIError("gh did not answer within \(Int(timeout)) seconds.")
         }
         guard result.status == 0 else {

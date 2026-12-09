@@ -6,13 +6,16 @@ import Foundation
 public struct GitHubDevelopmentProvider: DevelopmentProvider {
     public let defaultOwner: String
     private let executable: String?
+    private let tokenProvider: (@Sendable () -> String?)?
 
     /// The most diff or log text read into the viewer.
     static let textLimit = 2_000_000
 
-    public init(defaultOwner: String, executable: String? = ProcessRunner.find("gh")) {
+    public init(defaultOwner: String, executable: String? = ProcessRunner.find("gh"),
+                tokenProvider: (@Sendable () -> String?)? = nil) {
         self.defaultOwner = defaultOwner
         self.executable = executable
+        self.tokenProvider = tokenProvider
     }
 
     public var kind: RepoProviderKind { .github }
@@ -31,7 +34,7 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
 
     private func client(_ repo: DevRepo) -> (gh: GitHubCLI, name: String) {
         let address = Self.address(of: repo, defaultOwner: defaultOwner)
-        return (GitHubCLI(owner: address.owner, executable: executable), address.name)
+        return (GitHubCLI(owner: address.owner, executable: executable, tokenProvider: tokenProvider), address.name)
     }
 
     public func commits(in repo: DevRepo) throws -> [DevCommit] {
@@ -138,7 +141,7 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
     }
 
     public func viewer() throws -> DevViewer? {
-        let login = try GitHubCLI(owner: defaultOwner, executable: executable).viewerLogin()
+        let login = try GitHubCLI(owner: defaultOwner, executable: executable, tokenProvider: tokenProvider).viewerLogin()
         return login.isEmpty ? nil : DevViewer(names: [login])
     }
 

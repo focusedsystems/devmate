@@ -5,8 +5,9 @@ import Foundation
 public struct GitHubProjectsProvider: ProjectsProvider {
     public let gh: GitHubCLI
 
-    public init(gh: GitHubCLI) {
-        self.gh = gh
+    /// A `tokenProvider` given here replaces the one `gh` was built with.
+    public init(gh: GitHubCLI, tokenProvider: (@Sendable () -> String?)? = nil) {
+        self.gh = tokenProvider.map { gh.with(tokenProvider: $0) } ?? gh
     }
 
     public var vocabulary: ProjectsVocabulary {
