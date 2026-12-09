@@ -93,9 +93,9 @@ public struct ProjectsView: View {
                     }
                 }
                 .searchable(text: $model.query.search, placement: .toolbar, prompt: searchPrompt)
-        case .pane:
+        case .pane, .paneWithoutSearch:
             VStack(spacing: 0) {
-                PaneHeader(search: $model.query.search, prompt: searchPrompt) {
+                PaneHeader(search: controls.showsPaneSearch ? $model.query.search : nil, prompt: searchPrompt) {
                     HStack(spacing: 8) { ProjectsControls(model: model, newContainer: $newContainer) }
                 } actions: {
                     EmptyView()

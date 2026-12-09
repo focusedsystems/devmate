@@ -9,13 +9,20 @@ public enum DevMateControlsPlacement: Sendable {
     /// toolbar. For an app whose toolbar has its own search or a centred
     /// control that must not move.
     case pane
+    /// Like `.pane`, without the search field, for an app that owns the
+    /// window's single search field and drives `model.search` (Development)
+    /// and `model.query.search` (Projects) from it. Every other control stays.
+    case paneWithoutSearch
+
+    /// Whether the in-view header draws its own search field.
+    var showsPaneSearch: Bool { self == .pane }
 }
 
 /// The header that holds a view's controls when they are not in the window's
 /// toolbar. The search field is one view at every width, so resizing the
 /// window keeps the cursor in it; only the leading controls change form.
 struct PaneHeader<Leading: View, Actions: View>: View {
-    @Binding var search: String
+    var search: Binding<String>?
     let prompt: String
     var onSubmit: (() -> Void)?
     @ViewBuilder let leading: Leading
@@ -27,8 +34,10 @@ struct PaneHeader<Leading: View, Actions: View>: View {
                 leading.layoutPriority(1)
                 Spacer(minLength: 0)
                 actions.labelStyle(.iconOnly)
-                GlassSearchField(text: $search, prompt: prompt, controlSize: .regular, onSubmit: onSubmit, takesFind: true)
-                    .frame(minWidth: 110, idealWidth: 220, maxWidth: 260)
+                if let search {
+                    GlassSearchField(text: search, prompt: prompt, controlSize: .regular, onSubmit: onSubmit, takesFind: true)
+                        .frame(minWidth: 110, idealWidth: 220, maxWidth: 260)
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)

@@ -22,6 +22,12 @@ final class PaneControlsTests: XCTestCase {
                                        isARepeat: false, keyCode: 3))
     }
 
+    func testOnlyThePanePlacementDrawsItsOwnSearch() {
+        XCTAssertTrue(DevMateControlsPlacement.pane.showsPaneSearch)
+        XCTAssertFalse(DevMateControlsPlacement.paneWithoutSearch.showsPaneSearch)
+        XCTAssertFalse(DevMateControlsPlacement.windowToolbar.showsPaneSearch)
+    }
+
     func testOnlyPlainCommandFIsFind() throws {
         XCTAssertTrue(FindableSearchField.isFind(try key("f", .command)))
         XCTAssertFalse(FindableSearchField.isFind(try key("f", [.command, .shift])))
