@@ -20,8 +20,13 @@ public struct WorkCardDrag: Codable, Hashable, Sendable, Transferable {
     public var columnKey: String?
     public var title: String
     public var url: String?
+    /// The agent handoff for the item, which a drop into a terminal or an
+    /// agent field receives as text in place of the link.
+    public var agentText: String?
 
-    public init(boardKey: String, cardID: String, columnKey: String?, title: String, url: String?) {
+    public init(boardKey: String, cardID: String, columnKey: String?, title: String, url: String?,
+                agentText: String? = nil) {
+        self.agentText = agentText
         self.boardKey = boardKey
         self.cardID = cardID
         self.columnKey = columnKey
@@ -39,9 +44,10 @@ public struct WorkCardDrag: Codable, Hashable, Sendable, Transferable {
     public static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: .devMateWorkCard)
         ProxyRepresentation<WorkCardDrag, URL>(exporting: { $0.webURL ?? URL(string: "about:blank")! })
-            .exportingCondition { $0.webURL != nil }
+            .exportingCondition { $0.webURL != nil && ($0.agentText ?? "").isEmpty }
         ProxyRepresentation<WorkCardDrag, String>(exporting: { drag in
-            drag.webURL.map { "\(drag.title)\n\($0.absoluteString)" } ?? drag.title
+            if let text = drag.agentText, !text.isEmpty { return text }
+            return drag.webURL.map { "\(drag.title)\n\($0.absoluteString)" } ?? drag.title
         })
     }
 }

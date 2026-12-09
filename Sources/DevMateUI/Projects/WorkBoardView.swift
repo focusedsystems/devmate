@@ -42,21 +42,40 @@ struct WorkBoardView: View {
             }
             return model.query.matches(item)
         }
+        let sections = Array(Set(cards.compactMap(\.section))).sorted()
         return BoardColumnView(model: model, title: column.name, count: cards.count, columnID: column.id,
-                               acceptsDrops: column.acceptsDrops) {
-            ForEach(cards) { card in
-                let drag = WorkCardDrag(boardKey: model.dragBoardKey, cardID: card.id, columnKey: column.id,
-                                        title: card.title, url: card.url)
-                let targets = model.moveTargets(forCard: card, on: board)
-                if let id = card.itemID, let item = model.displayedItems.first(where: { $0.id == id }) {
-                    ItemCard(model: model, item: item, cardID: card.id, drag: drag, targets: targets) { target in
-                        model.moveCard(card.id, on: board.id, to: target.id)
+                               acceptsDrops: column.acceptsDrops, kind: column.kind) {
+            ForEach([nil] + sections.map(Optional.some), id: \.self) { section in
+                let group = cards.filter { $0.section == section }
+                if !group.isEmpty {
+                    if let section {
+                        Text(section).devFont(.caption, weight: .semibold).foregroundStyle(.secondary)
+                            .padding(.top, 4)
                     }
-                } else {
-                    PlainCard(model: model, card: card, drag: drag, targets: targets) { target in
-                        model.moveCard(card.id, on: board.id, to: target.id)
-                    }
+                    ForEach(group) { card in cardView(card, column: column, board: board) }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cardView(_ card: WorkBoardCard, column: WorkBoardColumn, board: WorkBoard) -> some View {
+        let drag = WorkCardDrag(boardKey: model.dragBoardKey, cardID: card.id, columnKey: column.id,
+                                title: card.title, url: card.url,
+                                agentText: (card.item ?? card.itemID.flatMap { id in model.displayedItems.first { $0.id == id } })
+                                    .map { model.agentContext($0).text })
+        let targets = model.moveTargets(forCard: card, on: board)
+        if let id = card.itemID, let item = model.displayedItems.first(where: { $0.id == id }) {
+            ItemCard(model: model, item: item, cardID: card.id, drag: drag, targets: targets) { target in
+                model.moveCard(card.id, on: board.id, to: target.id)
+            }
+        } else if let item = card.item {
+            ItemCard(model: model, item: item, cardID: card.id, drag: drag, targets: targets) { target in
+                model.moveCard(card.id, on: board.id, to: target.id)
+            }
+        } else {
+            PlainCard(model: model, card: card, drag: drag, targets: targets) { target in
+                model.moveCard(card.id, on: board.id, to: target.id)
             }
         }
     }
@@ -66,7 +85,7 @@ struct WorkBoardView: View {
                         acceptsDrops: model.canMoveGroupedCards) {
             ForEach(column.items) { item in
                 let drag = WorkCardDrag(boardKey: model.dragBoardKey, cardID: item.id, columnKey: column.key,
-                                        title: item.title, url: item.url)
+                                        title: item.title, url: item.url, agentText: model.agentContext(item).text)
                 ItemCard(model: model, item: item, cardID: item.id, drag: drag,
                          targets: model.moveTargets(forItem: item, inColumn: column.key)) { target in
                     model.moveGrouped(item, from: column.key, toColumn: target.id)
@@ -82,20 +101,37 @@ private struct BoardColumnView<Content: View>: View {
     let count: Int
     let columnID: String
     let acceptsDrops: Bool
+    var kind: WorkBoardColumn.Kind?
     @ViewBuilder let content: () -> Content
     @State private var isTargeted = false
+
+    private var kindColor: Color? {
+        switch kind {
+        case .incoming: return .gray
+        case .inProgress: return .blue
+        case .outgoing: return .green
+        case nil: return nil
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
+                if let kindColor { Circle().fill(kindColor).frame(width: 8, height: 8).accessibilityHidden(true) }
                 Text(title).devFont(.headline).lineLimit(1)
                 Text("\(count)").devFont(.caption).monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
             }
             .accessibilityElement(children: .combine)
             ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 8) { content() }
-                    .padding(.bottom, 40)
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    content()
+                    if count == 0, acceptsDrops {
+                        Text("Drop items here").devFont(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 60)
+                    }
+                }
+                .padding(.bottom, 40)
             }
         }
         .padding(10)
@@ -137,6 +173,15 @@ private struct ItemCard: View {
                 if isPending { ProgressView().controlSize(.mini) }
             }
             Text("\(item.container) #\(item.number)").devFont(.caption).foregroundStyle(.secondary)
+            if item.priority != nil || item.area != nil || item.dueDate != nil || item.kind != nil {
+                HStack(spacing: 6) {
+                    if let kind = item.kind { Text(kind) }
+                    if let priority = item.priority { Text("P\(priority)").monospacedDigit() }
+                    if let area = item.area { Text(area.split(separator: "\\").last.map(String.init) ?? area).lineLimit(1) }
+                    if let due = item.dueDate { Text(due.formatted(date: .abbreviated, time: .omitted)) }
+                }
+                .devFont(.caption).foregroundStyle(.secondary)
+            }
             if !item.tags.isEmpty {
                 HStack(spacing: 4) { ForEach(item.tags.prefix(4)) { TagChip(tag: $0) } }
             }
@@ -146,7 +191,7 @@ private struct ItemCard: View {
             }
         }
         .modifier(CardChrome(isSelected: isSelected, didFail: didFail))
-        .opacity(isPending ? 0.65 : 1)
+        .opacity(isPending ? 0.65 : (item.isOpen ? 1 : 0.55))
         .onTapGesture { model.selectedItemID = item.id }
         .simultaneousGesture(TapGesture(count: 2).onEnded { model.openLightbox(item.id) })
         .contextMenu {

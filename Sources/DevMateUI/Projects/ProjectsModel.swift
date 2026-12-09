@@ -141,6 +141,14 @@ public final class ProjectsModel: ObservableObject {
     @Published var lightboxRelations: [WorkItem.ID: [WorkRelation]] = [:]
     /// Edit-all mode in the detail, with Save All and Cancel.
     @Published public var editingAllFields = false
+    /// The item a Create Branch sheet is open for.
+    @Published public var branchTarget: WorkItem?
+    /// A draft the New sheet opens with, such as an item's copy.
+    @Published var alikeDraft: AlikeDraft?
+    /// The item a delete is waiting on a confirmation for.
+    @Published public var deleteTarget: WorkItem?
+    /// A close waiting for a confirmation, when the configuration asks for one.
+    @Published var pendingClose: PendingClose?
 
     @Published public internal(set) var items: [WorkItem] = []
     @Published public private(set) var isLoading = false
@@ -208,6 +216,7 @@ public final class ProjectsModel: ObservableObject {
 
     @Published public private(set) var boards: [WorkBoardSummary] = []
     @Published private var loadedBoards: [String: WorkBoard] = [:]
+    var loadedBoardsForSheets: [String: WorkBoard] { loadedBoards }
     @Published public private(set) var boardError: String?
     /// Card moves waiting on the provider, by card id.
     @Published private var pendingCards: [String: PendingCardMove] = [:]
@@ -774,6 +783,12 @@ public final class ProjectsModel: ObservableObject {
         Task { await change(item, WorkItemChange(plan: id.map { .set($0) } ?? .remove)) }
     }
 
+    /// Closes the item, after a confirmation when the configuration asks for one.
+    public func requestClose(_ item: WorkItem, reason: WorkCloseReason?) {
+        if configuration.confirmsClose { pendingClose = PendingClose(item: item, reason: reason) }
+        else { close(item, reason: reason) }
+    }
+
     public func close(_ item: WorkItem, reason: WorkCloseReason?) {
         Task { await change(item, WorkItemChange(state: .close(reason))) }
     }
@@ -1079,7 +1094,7 @@ public final class ProjectsModel: ObservableObject {
 /// The table's sort, kept as a column name and a direction.
 struct WorkItemSort: Equatable, Sendable {
     enum Column: String, CaseIterable, Sendable {
-        case number, title, container, plan, updated, state, tags, people
+        case number, title, container, plan, updated, state, tags, people, priority, area, due
     }
 
     var column: Column = .updated
@@ -1111,6 +1126,9 @@ struct WorkItemSort: Equatable, Sendable {
         case .state: return KeyPathComparator(\WorkItem.stateName, order: order)
         case .tags: return KeyPathComparator(\WorkItem.sortTags, order: order)
         case .people: return KeyPathComparator(\WorkItem.sortPeople, order: order)
+        case .priority: return KeyPathComparator(\WorkItem.sortPriority, order: order)
+        case .area: return KeyPathComparator(\WorkItem.sortArea, order: order)
+        case .due: return KeyPathComparator(\WorkItem.sortDue, order: order)
         }
     }
 
@@ -1124,6 +1142,9 @@ struct WorkItemSort: Equatable, Sendable {
         case \WorkItem.stateName: column = .state
         case \WorkItem.sortTags: column = .tags
         case \WorkItem.sortPeople: column = .people
+        case \WorkItem.sortPriority: column = .priority
+        case \WorkItem.sortArea: column = .area
+        case \WorkItem.sortDue: column = .due
         default: column = .updated
         }
     }
@@ -1134,4 +1155,13 @@ extension WorkItem {
     var sortPlan: String { plan?.title ?? "" }
     var sortTags: String { tags.first?.name ?? "" }
     var sortPeople: String { people.first?.display ?? "" }
+    var sortPriority: Int { priority ?? Int.max }
+    var sortArea: String { area ?? "" }
+    var sortDue: Date { dueDate ?? .distantFuture }
+}
+
+struct PendingClose: Identifiable {
+    let id = UUID()
+    var item: WorkItem
+    var reason: WorkCloseReason?
 }

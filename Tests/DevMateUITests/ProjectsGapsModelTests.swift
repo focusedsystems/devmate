@@ -253,4 +253,26 @@ final class ProjectsGapsModelTests: XCTestCase {
         XCTAssertTrue(model.lightboxOpen(URL(string: "https://code.example.com/pull/3")!))
         XCTAssertEqual(seen?.lastPathComponent, "3")
     }
+
+    func testCloseWaitsForConfirmationWhenConfigured() {
+        let model = makeModel(FakeProvider()) { $0.confirmsClose = true }
+        model.requestClose(item("alpha", 1), reason: nil)
+        XCTAssertNotNil(model.pendingClose)
+        let plain = makeModel(FakeProvider())
+        plain.requestClose(item("alpha", 2), reason: nil)
+        XCTAssertNil(plain.pendingClose)
+    }
+
+    func testCardDragCarriesAgentTextInPlaceOfTheLink() {
+        let drag = WorkCardDrag(boardKey: "b", cardID: "1", columnKey: nil, title: "T",
+                                url: "https://example.com/1", agentText: "context")
+        XCTAssertEqual(drag.agentText, "context")
+        XCTAssertNotNil(drag.webURL)
+    }
+
+    func testTopListsNameTheTileThatShowsAll() {
+        let model = makeModel(FakeProvider())
+        let lists = model.topLists()
+        XCTAssertTrue(lists.allSatisfy { $0.total >= $0.items.count })
+    }
 }

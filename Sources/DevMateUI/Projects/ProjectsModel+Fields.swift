@@ -57,6 +57,15 @@ extension ProjectsModel {
         }
     }
 
+    /// Assigns the item to one person, replacing anyone it had.
+    public func assign(_ id: String, to item: WorkItem) {
+        let has = item.people.contains { $0.id == id }
+        let others = item.people.map(\.id).filter { $0 != id }
+        Task {
+            await change(item, WorkItemChange(addPeople: has ? [] : [id], removePeople: has ? [id] : others))
+        }
+    }
+
     public func reschedule(_ item: WorkItem, _ option: WorkReschedule) {
         Task { await change(item, option.change()) }
     }
@@ -85,6 +94,21 @@ extension ProjectsModel {
 
     /// A draft prefilled from an item, for Create New Alike.
     public func draftAlike(_ item: WorkItem) -> WorkItemDraft { WorkItemDraft(from: item) }
+
+    /// Opens the New sheet filled in from an item.
+    public func createNewAlike(_ item: WorkItem) { alikeDraft = AlikeDraft(value: WorkItemDraft(from: item)) }
+
+    /// Says a list stopped at its limit.
+    var listTruncationNote: String? {
+        guard listTruncated else { return nil }
+        return "showing first \(configuration.listLimit.map(String.init) ?? "part")"
+    }
+
+    /// Says the open board stopped at its limit.
+    var boardTruncation: String? {
+        guard let board = displayedBoard, board.truncated else { return nil }
+        return "showing first \(board.limit.map(String.init) ?? "part")"
+    }
 
     // MARK: Grouped boards
 
@@ -344,14 +368,48 @@ extension ProjectsModel {
 
     /// Top lists for the strip: what changed last, what is due soonest and
     /// what has gone quiet.
-    public func topLists(limit: Int = 5, now: Date = Date()) -> [(title: String, items: [WorkItem])] {
+    public func topLists(limit: Int = 5, now: Date = Date()) -> [WidgetList] {
         let open = widgetItems
         let recent = open.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
         let due = open.filter { $0.dueDate != nil }.sorted { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
         let quiet = open.filter { WorkItemTile.stale.matches($0, now: now) }
             .sorted { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }
-        return [("Recently Updated", recent), ("Due Soonest", due), ("No Change in \(WorkItemTile.staleDays) Days", quiet)]
-            .filter { !$0.1.isEmpty }.map { ($0.0, Array($0.1.prefix(limit))) }
+        return [WidgetList(title: "Recently Updated", items: recent, tile: .updatedThisWeek),
+                WidgetList(title: "Due Soonest", items: due, tile: .overdue),
+                WidgetList(title: "No Change in \(WorkItemTile.staleDays) Days", items: quiet, tile: .stale)]
+            .filter { !$0.items.isEmpty }.map { WidgetList(title: $0.title, items: Array($0.items.prefix(limit)), tile: $0.tile, total: $0.items.count) }
+    }
+
+    /// The iteration whose end date is next, as the current one.
+    public func currentPlanText(now: Date = Date()) -> String? {
+        let plans = metadata.values.flatMap(\.plans).filter { ($0.dueOn ?? .distantPast) >= now }
+        return plans.min { ($0.dueOn ?? .distantFuture) < ($1.dueOn ?? .distantFuture) }?.title
+    }
+
+    // MARK: What filters offer
+
+    public var knownAreas: [String] {
+        Set(items.compactMap(\.area) + metadata.values.flatMap(\.areas)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    public var knownKinds: [String] {
+        Set(items.compactMap(\.kind) + metadata.values.flatMap(\.kinds)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    public var knownPriorities: [Int] { Set(items.compactMap(\.priority) + metadata.values.flatMap(\.priorities)).sorted() }
+
+    /// The board a draft names, once read.
+    func loadedBoard(_ id: String) -> WorkBoard? { loadedBoardsForSheets[id] }
+
+    /// The types a board holds, so a new item's type can be limited to them.
+    public func boardKinds(_ id: String?) -> [String] {
+        guard let id, let board = loadedBoard(id) else { return [] }
+        return board.stateMappings.keys.sorted()
+    }
+
+    public func boardColumnNames(_ id: String?) -> [String] {
+        guard let id, let board = loadedBoard(id) else { return [] }
+        return board.columns.filter(\.acceptsDrops).map(\.name)
     }
 
     // MARK: Queries
@@ -370,4 +428,26 @@ extension ProjectsModel {
     public func copyableID(of query: WorkQuerySummary) -> String {
         query.id.split(separator: "|").last.map(String.init) ?? query.id
     }
+}
+
+/// A list on the widget strip, newest or most urgent first.
+public struct WidgetList: Identifiable {
+    public var title: String
+    public var items: [WorkItem]
+    /// The tile that shows the whole set, for Show All.
+    public var tile: WorkItemTile
+    public var total: Int
+    public var id: String { title }
+
+    init(title: String, items: [WorkItem], tile: WorkItemTile, total: Int? = nil) {
+        self.title = title
+        self.items = items
+        self.tile = tile
+        self.total = total ?? items.count
+    }
+}
+
+struct AlikeDraft: Identifiable {
+    let id = UUID()
+    var value: WorkItemDraft
 }

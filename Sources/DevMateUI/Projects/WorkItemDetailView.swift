@@ -383,6 +383,8 @@ struct TagFlow: View {
 struct WorkItemEditorSheet: View {
     enum Mode {
         case create(container: String)
+        /// A new item filled in from a draft, such as a copy of another.
+        case draft(WorkItemDraft)
         case edit(WorkItem)
     }
 
@@ -396,11 +398,16 @@ struct WorkItemEditorSheet: View {
     @State private var tags: Set<String> = []
     @State private var people: Set<String> = []
     @State private var plan: String?
+    @State private var kind: String?
+    @State private var priority: Int?
+    @State private var area: String?
+    @State private var boardID: String?
+    @State private var status: String?
     @State private var saving = false
     @State private var failure: String?
     @FocusState private var titleFocused: Bool
 
-    private var isCreate: Bool { if case .create = mode { return true } else { return false } }
+    private var isCreate: Bool { if case .edit = mode { return false } else { return true } }
     private var words: ProjectsVocabulary { model.vocabulary }
 
     var body: some View {
@@ -444,6 +451,16 @@ struct WorkItemEditorSheet: View {
             switch mode {
             case .create(let initial):
                 container = initial
+            case .draft(let draft):
+                container = draft.container
+                title = draft.title
+                bodyText = draft.body
+                tags = Set(draft.tags)
+                people = Set(draft.people)
+                plan = draft.plan
+                kind = draft.kind
+                priority = draft.priority
+                area = draft.area
             case .edit(let item):
                 container = item.container
                 title = item.title
@@ -457,6 +474,8 @@ struct WorkItemEditorSheet: View {
             tags = []
             people = []
             plan = nil
+            kind = nil
+            area = nil
             model.loadMetadata(new)
         }
     }
@@ -493,6 +512,43 @@ struct WorkItemEditorSheet: View {
                 ForEach(known.plans) { Text($0.title).tag(Optional($0.id)) }
             }
         }
+        if model.features.contains(.boards), !model.boards.isEmpty {
+            Picker("Board", selection: $boardID) {
+                Text("None").tag(String?.none)
+                ForEach(model.visibleBoards) { Text($0.title).tag(Optional($0.id)) }
+            }
+            .onChange(of: boardID) { _, new in
+                status = nil
+                if let new { model.loadBoard(new) }
+            }
+            let columns = model.boardColumnNames(boardID)
+            if !columns.isEmpty {
+                Picker("Status", selection: $status) {
+                    Text("Default").tag(String?.none)
+                    ForEach(columns, id: \.self) { Text($0).tag(Optional($0)) }
+                }
+            }
+        }
+        if model.features.contains(.fields) {
+            let limited = model.boardKinds(boardID)
+            let kinds = limited.isEmpty ? known.kinds : known.kinds.filter(limited.contains)
+            if !kinds.isEmpty {
+                Picker("Type", selection: $kind) {
+                    Text("Default").tag(String?.none)
+                    ForEach(kinds, id: \.self) { Text($0).tag(Optional($0)) }
+                }
+            }
+            Picker("Priority", selection: $priority) {
+                Text("None").tag(Int?.none)
+                ForEach(known.priorities, id: \.self) { Text("\($0)").tag(Optional($0)) }
+            }
+            if !known.areas.isEmpty {
+                Picker("Area", selection: $area) {
+                    Text("Default").tag(String?.none)
+                    ForEach(known.areas, id: \.self) { Text($0).tag(Optional($0)) }
+                }
+            }
+        }
     }
 
     private func save() {
@@ -505,9 +561,11 @@ struct WorkItemEditorSheet: View {
         Task {
             let done: Bool
             switch mode {
-            case .create:
+            case .create, .draft:
                 done = await model.create(WorkItemDraft(container: container, title: cleanTitle, body: bodyText,
-                                                        tags: tags.sorted(), people: people.sorted(), plan: plan))
+                                                        tags: tags.sorted(), people: people.sorted(), plan: plan,
+                                                        kind: kind, priority: priority, area: area, board: boardID,
+                                                        status: status))
             case .edit(let item):
                 done = await model.saveEdit(item, title: cleanTitle, body: bodyText)
             }
