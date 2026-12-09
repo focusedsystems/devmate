@@ -253,7 +253,20 @@ public struct AzureProjectsProvider: ProjectsProvider {
         let project = item.container, number = item.number
         let text = AzureJSON.text(["text": body])
         try await off { cli in
-            try cli.request(method: "POST", project: project, path: "wit/workItems/\(number)/comments", body: text,
+            try cli.request(method: "POST", project: project, path: "wit/workItems/\(number)/comments",
+                            body: text, contentType: "application/json", apiVersion: "7.1-preview.4")
+        }
+    }
+
+    /// With mentions the comment goes as HTML in which every character the
+    /// person typed is escaped, so the mention links are its only markup.
+    public func comment(_ body: String, mentions: [WorkPerson], on item: WorkItem) async throws {
+        guard !mentions.isEmpty else { return try await comment(body, on: item) }
+        let project = item.container, number = item.number
+        let text = AzureJSON.text(["text": AzureCommentFormat.html(body, mentions: mentions)])
+        try await off { cli in
+            try cli.request(method: "POST", project: project, path: "wit/workItems/\(number)/comments",
+                            query: [("format", "html")], body: text,
                             contentType: "application/json", apiVersion: "7.1-preview.4")
         }
     }
@@ -475,5 +488,29 @@ public struct AzureProjectsProvider: ProjectsProvider {
             let ids = result.ids
             return try Self.read(ids, project: project, fields: Self.listFields, workflow: workflow, cli: cli)
         }
+    }
+}
+
+/// Builds a comment's HTML from text the person typed. Everything is escaped,
+/// then each mention the Mention menu inserted becomes a link to that person.
+enum AzureCommentFormat {
+    static func escape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
+    }
+
+    static func anchor(for person: WorkPerson) -> String {
+        guard let key = person.key else { return escape("@" + person.display) }
+        return "<a href=\"#\" data-vss-mention=\"version:2.0,\(escape(key))\">\(escape("@" + person.display))</a>"
+    }
+
+    static func html(_ body: String, mentions: [WorkPerson]) -> String {
+        var html = escape(body)
+        for person in mentions {
+            let typed = escape("@" + person.display)
+            if let range = html.range(of: typed) { html.replaceSubrange(range, with: anchor(for: person)) }
+        }
+        return html.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "<br>")
     }
 }

@@ -13,7 +13,8 @@ struct WorkItemDetailView: View {
         if let item = model.selectedFullItem {
             let parts = WorkItemParts(model: model, item: item, links: model.links,
                                       isFull: model.detail?.id == item.id, isLoading: model.isLoadingDetail,
-                                      error: model.detailError)
+                                      error: model.detailError, relations: model.relations,
+                                      attachments: model.attachments)
             VStack(alignment: .leading, spacing: 0) {
                 header(item, parts: parts)
                 Divider()
@@ -22,10 +23,17 @@ struct WorkItemDetailView: View {
                         parts.metadataGrid
                         parts.errorLine
                         Divider()
+                        parts.breadcrumb
                         if !parts.isFull && parts.isLoading {
                             ProgressView("Reading the \(words.itemNoun.lowercased())…").frame(maxWidth: .infinity)
+                        } else if model.editingAllFields {
+                            EditAllFieldsView(model: model, item: item)
                         } else {
                             WorkMarkdown(content: item.body ?? "", provider: model.provider)
+                            parts.descriptionImages
+                            parts.developmentSection
+                            parts.relationsSection
+                            parts.attachmentsSection
                             parts.comments
                             if model.features.contains(.comment) { CommentComposer(model: model, item: item) }
                         }
@@ -96,9 +104,11 @@ struct WorkItemParts {
     let isFull: Bool
     let isLoading: Bool
     let error: String?
+    var relations: [WorkRelation] = []
+    var attachments: [WorkAttachment] = []
 
     private var words: ProjectsVocabulary { model.vocabulary }
-    private var features: ProjectFeatures { model.features }
+    var features: ProjectFeatures { model.features }
 
     var subtitle: String {
         var parts = ["\(item.container) #\(item.number)"]
@@ -131,9 +141,19 @@ struct WorkItemParts {
     @ViewBuilder
     var editButton: some View {
         if features.contains(.edit) {
-            Button("Edit…") { model.editingItem = true }
+            if features.contains(.fields) {
+                Menu("Edit") {
+                    Button("Edit Title and Description…") { model.editingItem = true }
+                    Button("Edit All Fields") { model.editingAllFields = true }
+                }
+                .fixedSize()
                 .disabled(!isFull)
-                .help("Edit the title and description (⌘E)")
+                .help("Edit the item (⌘E)")
+            } else {
+                Button("Edit…") { model.editingItem = true }
+                    .disabled(!isFull)
+                    .help("Edit the title and description (⌘E)")
+            }
         }
     }
 
@@ -141,13 +161,19 @@ struct WorkItemParts {
     var closeControl: some View {
         if features.contains(.closeReopen) {
             if !item.isOpen {
-                Button("Reopen") { model.reopen(item) }
+                if model.metadata[item.container]?.reactivationState(for: item.kind) != nil {
+                    Button("Reactivate") { model.reactivate(item) }
+                } else {
+                    Button("Reopen") { model.reopen(item) }
+                }
+            } else if model.metadata[item.container]?.completionState(for: item.kind) != nil {
+                Button("Complete") { model.complete(item) }
             } else if model.provider.closeReasons(for: item).isEmpty {
-                Button("Close") { model.close(item, reason: nil) }
+                Button("Close") { model.requestClose(item, reason: nil) }
             } else {
                 Menu("Close") {
                     ForEach(model.provider.closeReasons(for: item)) { reason in
-                        Button("Close as \(reason.title)") { model.close(item, reason: reason) }
+                        Button("Close as \(reason.title)") { model.requestClose(item, reason: reason) }
                     }
                 }
                 .fixedSize()
@@ -169,6 +195,8 @@ struct WorkItemParts {
                     Text(item.stateName).devFont(.body)
                 }
             }
+            if let priority = item.priority { GridRow { rowTitle("Priority"); Text("\(priority)").devFont(.body) } }
+            if let area = item.area { GridRow { rowTitle("Area"); Text(area).devFont(.body).textSelection(.enabled) } }
             if features.contains(.tags) { GridRow { rowTitle(words.tag + "s"); tagsValue } }
             if features.contains(.people) { GridRow { rowTitle(words.person); peopleValue } }
             if features.contains(.plans) { GridRow { rowTitle(words.plan); planValue } }
@@ -187,20 +215,14 @@ struct WorkItemParts {
                 }
             }
             if let kind = item.kind { field("Type") { Text(kind).devFont(.body) } }
+            if let priority = item.priority { field("Priority") { Text("\(priority)").devFont(.body) } }
+            if let area = item.area { field("Area") { Text(area).devFont(.body).textSelection(.enabled) } }
             if features.contains(.tags) { field(words.tag + "s") { tagsValue } }
             if features.contains(.people) { field(words.person) { peopleValue } }
             if features.contains(.plans) { field(words.plan) { planValue } }
             if features.contains(.linkedPullRequests) { field("Pull Requests") { linksValue } }
             Divider()
-            field("Dates") {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let created = item.createdAt {
-                        dateLine("Created", created, by: item.author?.display)
-                    }
-                    if let updated = item.updatedAt { dateLine("Updated", updated, by: nil) }
-                    if let closed = item.closedAt, !item.isOpen { dateLine("Closed", closed, by: nil) }
-                }
-            }
+            field("Dates") { datesSection }
         }
         .disabled(model.isWorking)
     }
@@ -261,6 +283,16 @@ struct WorkItemParts {
     }
 
     private var planValue: some View {
+        HStack(spacing: 8) {
+            planPicker
+            if let due = item.plan?.dueOn {
+                Text("Due \(due.formatted(date: .abbreviated, time: .omitted))")
+                    .devFont(.caption).foregroundStyle(due < Date() ? Color.red : Color.secondary)
+            }
+        }
+    }
+
+    private var planPicker: some View {
         Picker(words.plan, selection: Binding(get: { item.plan?.id }, set: { model.setPlan($0, on: item) })) {
             Text("None").tag(String?.none)
             if let current = item.plan, !known.plans.contains(where: { $0.id == current.id }) {
@@ -272,30 +304,7 @@ struct WorkItemParts {
         .fixedSize()
     }
 
-    @ViewBuilder
-    private var linksValue: some View {
-        if links.isEmpty {
-            Text("None linked").devFont(.body).foregroundStyle(.secondary)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(links) { link in
-                    Button {
-                        WorkLinks.open(link.url)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.triangle.pull")
-                                .foregroundStyle(link.state == "MERGED" ? .purple : link.state == "OPEN" ? .green : .secondary)
-                            Text("\(link.container) #\(link.number) \(link.title)").devFont(.body).lineLimit(1)
-                            Text(link.state.capitalized + (link.closesItem ? ", closes" : ""))
-                                .devFont(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .buttonStyle(.link)
-                    .help(link.url)
-                }
-            }
-        }
-    }
+    private var linksValue: some View { linksList }
 
     // MARK: Comments
 
@@ -305,22 +314,7 @@ struct WorkItemParts {
         if !list.isEmpty {
             Text("\(list.count) Comment\(list.count == 1 ? "" : "s")").devFont(.headline)
             ForEach(list) { comment in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(comment.author?.display ?? "unknown").devFont(.callout, weight: .semibold)
-                        Text(WorkTime.relative(comment.createdAt)).devFont(.caption).foregroundStyle(.secondary)
-                            .help(comment.createdAt?.formatted() ?? "")
-                        Spacer()
-                        if let url = comment.url {
-                            Button("Copy Link") { WorkLinks.copy(url, url: url) }
-                                .buttonStyle(.link).devFont(.caption)
-                        }
-                    }
-                    WorkMarkdown(content: comment.body, provider: model.provider)
-                }
-                .padding(10)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)))
+                WorkCommentView(model: model, item: item, comment: comment)
             }
         }
     }
@@ -331,6 +325,7 @@ struct WorkItemParts {
 struct CommentComposer: View {
     @ObservedObject var model: ProjectsModel
     let item: WorkItem
+    @State private var previewing = false
 
     private var draft: Binding<String> {
         Binding(get: { model.commentDraft(for: item.id) }, set: { model.setCommentDraft($0, for: item.id) })
@@ -338,15 +333,50 @@ struct CommentComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Add a Comment").devFont(.headline)
-            TextEditor(text: draft)
-                .devFont(.body)
-                .frame(minHeight: 80)
-                .scrollContentBackground(.hidden)
+            HStack {
+                Text("Add a Comment").devFont(.headline)
+                Spacer()
+                Picker("Mode", selection: $previewing) {
+                    Text("Write").tag(false)
+                    Text("Preview").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                let people = model.mentionable(on: item)
+                if !people.isEmpty, !previewing {
+                    Menu {
+                        ForEach(people) { person in
+                            Button(person.display) {
+                                draft.wrappedValue += model.mention(person, on: item) + " "
+                                var named = model.commentMentions[item.id] ?? []
+                                if !named.contains(where: { $0.id == person.id }) { named.append(person) }
+                                model.commentMentions[item.id] = named
+                            }
+                        }
+                    } label: {
+                        Label("Mention", systemImage: "at")
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .help("Mention someone")
+                }
+            }
+            if previewing {
+                ScrollView {
+                    WorkMarkdown(content: draft.wrappedValue, provider: model.provider, emptyText: "Nothing to preview.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: 80, maxHeight: 200)
                 .padding(4)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
-                .accessibilityLabel("Comment")
+            } else {
+                TextEditor(text: draft)
+                    .devFont(.body)
+                    .frame(minHeight: 80)
+                    .scrollContentBackground(.hidden)
+                    .padding(4)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
+                    .accessibilityLabel("Comment")
+            }
             HStack {
                 Text("Markdown. ⌘Return comments.").devFont(.caption).foregroundStyle(.secondary)
                 Spacer()

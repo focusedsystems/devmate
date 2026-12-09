@@ -339,9 +339,7 @@ extension AzureProjectsProvider {
         }
     }
 
-    /// A mention Azure DevOps renders as a link to the person.
-    public func mention(_ person: WorkPerson) -> String {
-        guard let key = person.key else { return "@" + person.display }
-        return "<a href=\"#\" data-vss-mention=\"version:2.0,\(key)\">@\(person.display)</a>"
-    }
+    /// A mention in the comment box is its plain text. `comment(_:mentions:on:)`
+    /// turns it into the link, escaping everything else.
+    public func mention(_ person: WorkPerson) -> String { "@" + person.display }
 }
