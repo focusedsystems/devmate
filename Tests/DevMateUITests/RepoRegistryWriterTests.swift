@@ -1,4 +1,5 @@
 import DevMateCore
+import DevMateGit
 @testable import DevMateUI
 import XCTest
 
@@ -81,5 +82,21 @@ final class RepoRegistryWriterTests: XCTestCase {
         let bars = DevChartBar.ranked(counts)
         XCTAssertEqual(bars.count, 6)
         XCTAssertEqual(bars.first?.label, "r1")
+    }
+}
+
+final class ChangedFilesWithheldTests: XCTestCase {
+    func testWithheldPathsAreDroppedAndCounted() {
+        let changes = [
+            DevCommitChange(path: "/Sources/App.swift", kind: .modified),
+            DevCommitChange(path: "/private/notes.md", kind: .added),
+            DevCommitChange(path: "/docs/Private/readme.md", kind: .removed),
+        ]
+        let result = DevelopmentModel.withholding(changes, withheld: WithheldPaths(folderNames: ["private"]))
+        XCTAssertEqual(result.files.map(\.path), ["/Sources/App.swift"])
+        XCTAssertEqual(result.withheldFiles, 2)
+        let none = DevelopmentModel.withholding(changes, withheld: .none)
+        XCTAssertEqual(none.files.count, 3)
+        XCTAssertEqual(none.withheldFiles, 0)
     }
 }

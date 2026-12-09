@@ -166,6 +166,7 @@ struct DevCommitDetailView: View {
     @State private var problem: String?
     @State private var copied = false
     @State private var changedFiles: [DevCommitChange]?
+    @State private var withheldChangedFiles = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -269,7 +270,7 @@ struct DevCommitDetailView: View {
                 Button("Open in Browser") { DevWeb.open(commit.url) }
             }
         } else if unavailable {
-            if let changedFiles, !changedFiles.isEmpty {
+            if let changedFiles, !changedFiles.isEmpty || withheldChangedFiles > 0 {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Text("Changed Files").appFont(.headline)
@@ -284,6 +285,11 @@ struct DevCommitDetailView: View {
                             Text(change.kind.rawValue.capitalized).appFont(.caption).foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .combine)
+                    }
+                    if withheldChangedFiles > 0 {
+                        Label("\(withheldChangedFiles) \(withheldChangedFiles == 1 ? "file" : "files") withheld by this app.",
+                              systemImage: "eye.slash")
+                            .appFont(.caption).foregroundStyle(.secondary)
                     }
                     Text("The line changes are not available here. Open the commit in the browser to see them.")
                         .appFont(.caption).foregroundStyle(.secondary)
@@ -351,12 +357,18 @@ struct DevCommitDetailView: View {
         }
     }
 
+    private func loadChangedFiles() async {
+        let read = await model.changedFiles(of: commit)
+        changedFiles = read?.files
+        withheldChangedFiles = read?.withheldFiles ?? 0
+    }
+
     private func load() async {
         problem = nil
         do {
             guard let read = try await model.diff(of: commit) else {
                 unavailable = true
-                changedFiles = await model.changedFiles(of: commit)
+                await loadChangedFiles()
                 return
             }
             withheldFiles = read.withheldFiles
@@ -365,7 +377,7 @@ struct DevCommitDetailView: View {
             patch = read.isWithheld ? DiffPatch() : await DevelopmentModel.offMain { DiffParser.parse(text) }
         } catch is CommitDiffUnsupported {
             unavailable = true
-            changedFiles = await model.changedFiles(of: commit)
+            await loadChangedFiles()
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }

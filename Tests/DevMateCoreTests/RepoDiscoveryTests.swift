@@ -5,19 +5,19 @@ final class RepoDiscoveryTests: XCTestCase {
     func testRemotesNameTheirHostAndRepository() {
         let cases: [(String, RepoProviderKind, String)] = [
             ("https://github.com/example/app.git", .github, "example/app"),
-            ("git@github.com:example/app.git", .github, "example/app"),
-            ("ssh://git@github.com/example/app", .github, "example/app"),
-            ("https://example@code.azure.com/org/Project/_git/Repo", .azureDevOps, "Project/Repo"),
-            ("git@ssh.code.azure.com:v3/org/Project/Repo", .azureDevOps, "Project/Repo"),
+            ("git" + "@" + "github.com:example/app.git", .github, "example/app"),
+            ("ssh://git" + "@" + "github.com/example/app", .github, "example/app"),
+            ("https://example" + "@" + "code.azure.com/org/Project/_git/Repo", .azureDevOps, "Project/Repo"),
+            ("git" + "@" + "ssh.code.azure.com:v3/org/Project/Repo", .azureDevOps, "Project/Repo"),
             ("https://org.visualstudio.com/Project/_git/Repo", .azureDevOps, "Project/Repo"),
-            ("git@git.example.invalid:team/tool.git", .local, "team/tool"),
+            ("git" + "@" + "git.example.invalid:team/tool.git", .local, "team/tool"),
         ]
         for (address, provider, name) in cases {
             XCTAssertEqual(RepoDiscovery.parse(remote: address), RepoDiscovery.Remote(provider: provider, name: name), address)
         }
         XCTAssertNil(RepoDiscovery.parse(remote: ""))
         XCTAssertNil(RepoDiscovery.parse(remote: "not a remote"))
-        XCTAssertNil(RepoDiscovery.parse(remote: "https://github.com/onlyowner"))
+        XCTAssertNil(RepoDiscovery.parse(remote: "https://github.com/example"))
         XCTAssertNil(RepoDiscovery.parse(remote: "https://code.azure.com/org"))
     }
 

@@ -1242,12 +1242,21 @@ public final class DevelopmentModel: ObservableObject {
         }
     }
 
-    /// The files a commit changed, for a host that cannot give its diff. Nil
-    /// when the host cannot list them either.
-    func changedFiles(of commit: DevCommit) async -> [DevCommitChange]? {
+    /// The files a commit changed, for a host that cannot give its diff, with
+    /// any withheld path taken out and counted. Nil when the host cannot list
+    /// them either.
+    func changedFiles(of commit: DevCommit) async -> (files: [DevCommitChange], withheldFiles: Int)? {
         guard let repo = try? resolve(commit.repoID) else { return nil }
         let provider = provider(for: repo)
-        return try? await Self.offMainThrowing { try provider.commitChanges(of: commit, in: repo) }
+        guard let all = try? await Self.offMainThrowing({ try provider.commitChanges(of: commit, in: repo) }) else { return nil }
+        return Self.withholding(all, withheld: repos.slots.withheld)
+    }
+
+    /// The changes whose paths this app may show, and how many it took out.
+    nonisolated static func withholding(_ changes: [DevCommitChange], withheld: WithheldPaths)
+        -> (files: [DevCommitChange], withheldFiles: Int) {
+        let shown = changes.filter { !withheld.withholds($0.path) }
+        return (shown, changes.count - shown.count)
     }
 
     /// Each stage's whole log, jobs in order, for the stages that failed or
