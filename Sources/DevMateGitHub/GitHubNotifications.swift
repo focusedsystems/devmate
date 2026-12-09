@@ -6,8 +6,8 @@ import Foundation
 public struct GitHubNotificationsProvider: NotificationsProvider {
     private let gh: GitHubCLI
 
-    public init(executable: String? = ProcessRunner.find("gh")) {
-        gh = GitHubCLI(owner: "", executable: executable)
+    public init(executable: String? = ProcessRunner.find("gh"), tokenProvider: (@Sendable () -> String?)? = nil) {
+        gh = GitHubCLI(owner: "", executable: executable, tokenProvider: tokenProvider)
     }
 
     public var kind: RepoProviderKind { .github }

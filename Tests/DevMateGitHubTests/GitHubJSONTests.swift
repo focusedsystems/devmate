@@ -97,4 +97,25 @@ final class GitHubJSONTests: XCTestCase {
         XCTAssertFalse(provider.capabilities.contains(.iterations))
         XCTAssertFalse(provider.capabilities.contains(.forks), "fork tracking is declared when it exists")
     }
+
+    func testEnvironmentCarriesTokenWhenGiven() {
+        let gh = GitHubCLI(owner: "example", executable: nil, tokenProvider: { "example-token" })
+        XCTAssertEqual(gh.environment()["GH_TOKEN"], "example-token")
+        let merged = gh.environment(merging: ["GIT_LFS_SKIP_SMUDGE": "1", "GH_TOKEN": "older"])
+        XCTAssertEqual(merged["GH_TOKEN"], "example-token", "the token wins over a per-call value")
+        XCTAssertEqual(merged["GIT_LFS_SKIP_SMUDGE"], "1")
+    }
+
+    func testProjectsProviderPassesTokenSourceToGH() {
+        let provider = GitHubProjectsProvider(gh: GitHubCLI(owner: "example", executable: nil),
+                                              tokenProvider: { "example-token" })
+        XCTAssertEqual(provider.gh.environment()["GH_TOKEN"], "example-token")
+    }
+
+    func testEnvironmentLeavesTokenUnsetWithoutOne() {
+        XCTAssertNil(GitHubCLI(owner: "example", executable: nil).environment()["GH_TOKEN"])
+        XCTAssertNil(GitHubCLI(owner: "example", executable: nil, tokenProvider: { nil }).environment()["GH_TOKEN"])
+        XCTAssertNil(GitHubCLI(owner: "example", executable: nil, tokenProvider: { " \n" }).environment()["GH_TOKEN"])
+        XCTAssertEqual(GitHubCLI(owner: "example", executable: nil).environment(merging: ["A": "b"]), ["A": "b"])
+    }
 }
