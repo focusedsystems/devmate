@@ -11,7 +11,7 @@ import Foundation
 /// never presses Return for them.
 public struct DevAgentContext: Hashable, Sendable {
     public enum Kind: String, Hashable, Sendable {
-        case pullRequest, commit, pipelineRun, workItem
+        case pullRequest, commit, pipelineRun, workItem, query
 
         public var label: String {
             switch self {
@@ -19,6 +19,7 @@ public struct DevAgentContext: Hashable, Sendable {
             case .commit: "Commit"
             case .pipelineRun: "Pipeline run"
             case .workItem: "Work item"
+            case .query: "Query"
             }
         }
     }
@@ -154,5 +155,18 @@ public enum DevAgentContextRenderer {
         allowed.insert(charactersIn: "#%")
         allowed.remove(charactersIn: "<> ")
         return LanePrompt.oneLine(value).addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+}
+
+extension DevAgentContext {
+    /// A saved query: its name, where it lives and how many rows it returned.
+    /// `extra` carries lines an app adds, which are cleaned like every value.
+    public static func query(_ query: WorkQuerySummary, resultCount: Int?, host: String,
+                             extra: [(String, String)] = []) -> DevAgentContext {
+        DevAgentContext(kind: .query, title: query.title, source: host, url: query.url,
+                        repo: query.container,
+                        fields: [("Project", query.container), ("Folder", query.folder),
+                                 ("Query ID", query.id.split(separator: "|").last.map(String.init)),
+                                 ("Rows", resultCount.map(String.init))] + extra.map { ($0.0, Optional($0.1)) })
     }
 }

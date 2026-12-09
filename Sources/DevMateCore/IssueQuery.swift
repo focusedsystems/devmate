@@ -18,16 +18,46 @@ public struct IssueQuery: Equatable, Sendable, Codable {
     public var plan: String?
     public var state: StateFilter = .open
     public var search: String = ""
+    /// Further filters that take several values at once. An item matches when
+    /// its value is any of the set's; an empty set filters nothing.
+    public var areas: Set<String> = []
+    public var iterations: Set<String> = []
+    public var kinds: Set<String> = []
+    public var priorities: Set<Int> = []
+    /// People's ids, which may include `IssueQuery.unassigned`.
+    public var people: Set<String> = []
 
     public static let unassigned = "\u{0}unassigned"
     public static let noPlan = "\u{0}none"
+    public static let noArea = "\u{0}noarea"
+
+    /// Whether closed items show as well as open ones.
+    public var includeClosed: Bool {
+        get { state == .all }
+        set { state = newValue ? .all : .open }
+    }
 
     enum CodingKeys: String, CodingKey {
         case container = "repo"
         case tag = "label"
         case person = "assignee"
         case plan = "milestone"
-        case state, search
+        case state, search, areas, iterations, kinds, priorities, people
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        container = try values.decodeIfPresent(String.self, forKey: .container)
+        tag = try values.decodeIfPresent(String.self, forKey: .tag)
+        person = try values.decodeIfPresent(String.self, forKey: .person)
+        plan = try values.decodeIfPresent(String.self, forKey: .plan)
+        state = try values.decodeIfPresent(StateFilter.self, forKey: .state) ?? .open
+        search = try values.decodeIfPresent(String.self, forKey: .search) ?? ""
+        areas = try values.decodeIfPresent(Set<String>.self, forKey: .areas) ?? []
+        iterations = try values.decodeIfPresent(Set<String>.self, forKey: .iterations) ?? []
+        kinds = try values.decodeIfPresent(Set<String>.self, forKey: .kinds) ?? []
+        priorities = try values.decodeIfPresent(Set<Int>.self, forKey: .priorities) ?? []
+        people = try values.decodeIfPresent(Set<String>.self, forKey: .people) ?? []
     }
 
     public init(container: String? = nil, tag: String? = nil, person: String? = nil, plan: String? = nil,
@@ -40,7 +70,15 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         self.search = search
     }
 
-    public var isFiltered: Bool { container != nil || tag != nil || person != nil || plan != nil || !search.isEmpty }
+    public var isFiltered: Bool {
+        container != nil || tag != nil || person != nil || plan != nil || !search.isEmpty || !areas.isEmpty
+            || !iterations.isEmpty || !kinds.isEmpty || !priorities.isEmpty || !people.isEmpty
+    }
+
+    /// How many of the multi-value filters are on, for a badge.
+    public var multiFilterCount: Int {
+        [areas.isEmpty, iterations.isEmpty, kinds.isEmpty, priorities.isEmpty, people.isEmpty].filter { !$0 }.count
+    }
 
     public func matches(_ item: WorkItem) -> Bool {
         switch state {
@@ -64,13 +102,22 @@ public struct IssueQuery: Equatable, Sendable, Codable {
                 return false
             }
         }
+        if !areas.isEmpty, !areas.contains(item.area ?? Self.noArea) { return false }
+        if !iterations.isEmpty, !iterations.contains(item.plan?.title ?? Self.noPlan) { return false }
+        if !kinds.isEmpty, !kinds.contains(item.kind ?? "") { return false }
+        if !priorities.isEmpty, !priorities.contains(item.priority ?? 0) { return false }
+        if !people.isEmpty {
+            let ids = item.people.isEmpty ? [Self.unassigned] : item.people.map(\.id)
+            if people.isDisjoint(with: ids) { return false }
+        }
         let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
         if !needle.isEmpty {
             let haystack = [item.title, item.container, item.author?.id ?? "",
                             item.tags.map(\.name).joined(separator: " "),
                             item.people.map(\.id).joined(separator: " "),
                             item.people.compactMap(\.name).joined(separator: " "),
-                            item.plan?.title ?? "", item.stateName, item.kind ?? ""].joined(separator: " ").lowercased()
+                            item.plan?.title ?? "", item.stateName, item.kind ?? "", item.area ?? "",
+                            item.body ?? item.searchText ?? "", item.priority.map { "p\($0)" } ?? ""].joined(separator: " ").lowercased()
             if let number = Self.number(in: needle) {
                 if item.number != number && !haystack.contains(needle) { return false }
             } else if !haystack.contains(needle) {
@@ -116,6 +163,11 @@ public enum IssueGrouping: String, CaseIterable, Sendable, Codable {
     case person = "Assignee"
     case container = "Repository"
     case state = "State"
+    /// By the provider's own state names, in `stateOrder`.
+    case status = "Status"
+    case area = "Area"
+    case kind = "Type"
+    case priority = "Priority"
 
     public static let noneTitle = "None"
     public static let openKey = "open"
@@ -123,7 +175,8 @@ public enum IssueGrouping: String, CaseIterable, Sendable, Codable {
 
     /// Columns in order: named groups alphabetically (plans by due date), then
     /// "None" last. An item with two tags shows in both tag columns.
-    public func columns(for items: [WorkItem], vocabulary: ProjectsVocabulary = .generic) -> [WorkItemColumn] {
+    public func columns(for items: [WorkItem], vocabulary: ProjectsVocabulary = .generic,
+                        stateOrder: [String] = [], unassignedFirst: Bool = false) -> [WorkItemColumn] {
         var groups: [String: [WorkItem]] = [:]
         var none: [WorkItem] = []
         var dueDates: [String: Date] = [:]
@@ -135,6 +188,16 @@ public enum IssueGrouping: String, CaseIterable, Sendable, Codable {
         }
         let names = groups.keys.sorted { lhs, rhs in
             if self == .state { return lhs == Self.openKey }
+            if self == .priority { return (Int(lhs) ?? .max) < (Int(rhs) ?? .max) }
+            if self == .status {
+                let order = stateOrder.map { $0.lowercased() }
+                switch (order.firstIndex(of: lhs.lowercased()), order.firstIndex(of: rhs.lowercased())) {
+                case let (left?, right?): return left < right
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
+                }
+            }
             if self == .plan {
                 switch (dueDates[lhs], dueDates[rhs]) {
                 case let (left?, right?) where left != right: return left < right
@@ -148,22 +211,31 @@ public enum IssueGrouping: String, CaseIterable, Sendable, Codable {
         var result = names.map { key in
             WorkItemColumn(key: key, name: columnName(key, vocabulary: vocabulary), items: groups[key] ?? [])
         }
-        if !none.isEmpty { result.append(WorkItemColumn(key: nil, name: Self.noneTitle, items: none)) }
+        if !none.isEmpty {
+            let column = WorkItemColumn(key: nil, name: self == .person && unassignedFirst ? "Unassigned" : Self.noneTitle,
+                                        items: none)
+            if self == .person && unassignedFirst { result.insert(column, at: 0) } else { result.append(column) }
+        }
         return result
     }
 
     private func columnName(_ key: String, vocabulary: ProjectsVocabulary) -> String {
+        if self == .priority { return "Priority \(key)" }
         guard self == .state else { return key }
         return key == Self.openKey ? vocabulary.openTitle : vocabulary.closedTitle
     }
 
-    func keys(_ item: WorkItem) -> [String] {
+    public func keys(_ item: WorkItem) -> [String] {
         switch self {
         case .plan: return item.plan.map { [$0.title] } ?? []
         case .tag: return item.tags.map(\.name)
         case .person: return item.people.map(\.id)
         case .container: return [item.container]
         case .state: return [item.isOpen ? Self.openKey : Self.closedKey]
+        case .status: return [item.stateName]
+        case .area: return item.area.map { [$0] } ?? []
+        case .kind: return item.kind.map { [$0] } ?? []
+        case .priority: return item.priority.map { [String($0)] } ?? []
         }
     }
 
@@ -176,6 +248,18 @@ public enum IssueGrouping: String, CaseIterable, Sendable, Codable {
         switch self {
         case .container:
             return nil
+        case .status:
+            guard let to, item.stateName != to else { return nil }
+            return WorkItemChange(setFields: [WorkFieldKey.state: to])
+        case .kind:
+            guard let to, item.kind != to else { return nil }
+            return WorkItemChange(setFields: [WorkFieldKey.kind: to])
+        case .area:
+            guard (to ?? "") != (item.area ?? "") else { return nil }
+            return WorkItemChange(setFields: [WorkFieldKey.area: to ?? ""])
+        case .priority:
+            guard (to ?? "") != (item.priority.map(String.init) ?? "") else { return nil }
+            return WorkItemChange(setFields: [WorkFieldKey.priority: to ?? ""])
         case .state:
             if to == Self.openKey, !item.isOpen { return WorkItemChange(state: .reopen) }
             if to == Self.closedKey, item.isOpen { return WorkItemChange(state: .close(closeReason)) }
@@ -205,6 +289,7 @@ public enum IssueGrouping: String, CaseIterable, Sendable, Codable {
         case .plan: return features.contains(.plans)
         case .tag: return features.contains(.tags)
         case .person: return features.contains(.people)
+        case .status, .area, .kind, .priority: return features.contains(.edit) && features.contains(.fields)
         }
     }
 
@@ -215,6 +300,10 @@ public enum IssueGrouping: String, CaseIterable, Sendable, Codable {
         case .person: return vocabulary.person
         case .container: return vocabulary.container
         case .state: return vocabulary.state
+        case .status: return "Status"
+        case .area: return "Area"
+        case .kind: return "Type"
+        case .priority: return "Priority"
         }
     }
 
@@ -226,6 +315,7 @@ public enum IssueGrouping: String, CaseIterable, Sendable, Codable {
             case .tag: return features.contains(.tags)
             case .person: return features.contains(.people)
             case .container, .state: return true
+            case .status, .area, .kind, .priority: return features.contains(.fields)
             }
         }
     }

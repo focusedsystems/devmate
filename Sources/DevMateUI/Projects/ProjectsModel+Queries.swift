@@ -27,7 +27,7 @@ extension ProjectsModel {
     /// filters, and ordered by `queryOrder`.
     public var querySections: [WorkQuerySection] {
         WorkQuerySections.build(queries: queries.filter(queryInHostFilter), results: queryRuns, filter: query, order: queryOrder,
-                                ascending: queryOrderAscending)
+                                ascending: queryOrderAscending, groupKey: configuration.queryGroupKey)
     }
 
     /// The rows of one query in the order they show.

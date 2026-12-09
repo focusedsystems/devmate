@@ -25,6 +25,14 @@ public struct AzureWorkflow: Equatable, Sendable {
     func isClosed(_ state: String) -> Bool { closedStates.contains(state.lowercased()) }
 }
 
+/// Which teams' boards are listed.
+public enum AzureTeamScope: Equatable, Sendable {
+    /// The configured team, or each project's default team.
+    case configured
+    /// Every team in each project.
+    case all
+}
+
 /// Azure DevOps work items, boards and saved queries, for the Projects view.
 /// A container is a project: `containers` lists the projects to read.
 public struct AzureProjectsProvider: ProjectsProvider {
@@ -34,17 +42,35 @@ public struct AzureProjectsProvider: ProjectsProvider {
     public let team: String?
     /// The projects whose boards and saved queries are offered.
     public let projects: [String]
+    /// Which teams' boards are listed.
+    public var teams: AzureTeamScope = .configured
+    /// List only boards whose columns map onto states, which are the ones a
+    /// card can be moved on. Reading each board to tell costs a request.
+    public var onlyBoardsWithStateMappings = false
+    /// The query folders to list, such as a shared root. Empty lists them all.
+    public var queryRoots: [String] = []
+    /// The most items one container read takes.
+    public var listLimit = AzureProjectsProvider.listLimit
+    /// The most items one board read takes. Boards page past `listLimit`.
+    public var boardLimit = 2000
+    /// Signs requests for attachments and images when the app has no token
+    /// source of its own.
+    public var requestAuthorizer: (@Sendable (URLRequest) async throws -> URLRequest)?
 
-    public init(cli: AzureCLI, projects: [String], workflow: AzureWorkflow = AzureWorkflow(), team: String? = nil) {
+    public init(cli: AzureCLI, projects: [String], workflow: AzureWorkflow = AzureWorkflow(), team: String? = nil,
+                teams: AzureTeamScope = .configured, queryRoots: [String] = []) {
         self.cli = cli
         self.projects = projects
         self.workflow = workflow
         self.team = team
+        self.teams = teams
+        self.queryRoots = queryRoots
     }
 
     public init(organization: String, projects: [String], workflow: AzureWorkflow = AzureWorkflow(),
-                team: String? = nil) {
-        self.init(cli: AzureCLI(organization: organization), projects: projects, workflow: workflow, team: team)
+                team: String? = nil, teams: AzureTeamScope = .configured, queryRoots: [String] = []) {
+        self.init(cli: AzureCLI(organization: organization), projects: projects, workflow: workflow, team: team,
+                  teams: teams, queryRoots: queryRoots)
     }
 
     /// The projects a registry's Azure DevOps repositories live in, in order,
@@ -64,7 +90,9 @@ public struct AzureProjectsProvider: ProjectsProvider {
     }
 
     public var features: ProjectFeatures {
-        [.create, .edit, .comment, .tags, .people, .plans, .closeReopen, .boards, .queries]
+        [.create, .edit, .comment, .tags, .people, .plans, .closeReopen, .boards, .queries, .linkedPullRequests,
+         .assignedItems, .orgWideList, .fields, .relations, .attachments, .codeLinks, .delete, .commentEditing,
+         .reactions, .branches]
     }
 
     public var closeReasons: [WorkCloseReason] {
@@ -75,7 +103,7 @@ public struct AzureProjectsProvider: ProjectsProvider {
 
     public func reference(for item: WorkItem) -> String { "AB#\(item.number)" }
 
-    private func off<T: Sendable>(_ work: @escaping @Sendable (AzureCLI) throws -> T) async throws -> T {
+    func off<T: Sendable>(_ work: @escaping @Sendable (AzureCLI) throws -> T) async throws -> T {
         let cli = cli
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -93,10 +121,42 @@ public struct AzureProjectsProvider: ProjectsProvider {
     // MARK: Items
 
     public func items(in container: String) async throws -> [WorkItem] {
+        try await items(in: container, options: WorkListOptions(limit: listLimit)).items
+    }
+
+    public func items(in container: String, options: WorkListOptions) async throws -> WorkListResult {
         let workflow = workflow
+        let limit = options.limit ?? listLimit
         return try await off { cli in
-            let ids = try Self.wiql(Self.itemsQuery(project: container), project: container, cli: cli)
-            return try Self.read(ids, project: container, fields: Self.listFields, workflow: workflow, cli: cli)
+            let query = Self.itemsQuery(project: container, includeClosed: options.includeClosed, workflow: workflow)
+            let ids = try Self.wiql(query, project: container, cli: cli, limit: limit + 1)
+            let read = Array(ids.prefix(limit))
+            return WorkListResult(items: try Self.read(read, project: container, fields: Self.listFields,
+                                                       workflow: workflow, cli: cli),
+                                  truncated: ids.count > read.count)
+        }
+    }
+
+    /// Every project's items in one query, closed ones too when asked.
+    public func allItems(options: WorkListOptions) async throws -> WorkListResult {
+        let workflow = workflow, projects = projects
+        let limit = options.limit ?? listLimit
+        return try await off { cli in
+            let query = Self.orgQuery(projects: projects, includeClosed: options.includeClosed, workflow: workflow)
+            let ids = try Self.wiql(query, project: nil, cli: cli, limit: limit + 1)
+            let read = Array(ids.prefix(limit))
+            return WorkListResult(items: try Self.read(read, project: nil, fields: Self.listFields,
+                                                       workflow: workflow, cli: cli),
+                                  truncated: ids.count > read.count)
+        }
+    }
+
+    /// Everything assigned to the signed-in person that is not finished.
+    public func assignedItems() async throws -> [WorkItem] {
+        let workflow = workflow, limit = listLimit
+        return try await off { cli in
+            let ids = try Self.wiql(Self.assignedQuery(workflow: workflow), project: nil, cli: cli, limit: limit)
+            return try Self.read(ids, project: nil, fields: Self.listFields, workflow: workflow, cli: cli)
         }
     }
 
@@ -107,10 +167,14 @@ public struct AzureProjectsProvider: ProjectsProvider {
                                      query: [("$expand", "none")])
             var item = Self.workItem(raw, workflow: workflow, cli: cli, project: container)
             let comments = try? cli.decode(AzComments.self, project: container, path: "wit/workItems/\(number)/comments",
-                                           apiVersion: "7.1-preview.4")
+                                           query: [("$expand", "reactions")], apiVersion: "7.1-preview.4")
             item.comments = (comments?.comments ?? []).map { comment in
                 WorkComment(id: "\(comment.id)", author: comment.createdBy.map(Self.person),
-                            body: Self.plainText(comment.text ?? ""), createdAt: comment.createdDate, url: nil)
+                            body: Self.plainText(comment.text ?? ""), createdAt: comment.createdDate,
+                            url: "\(item.url)?discussionId=\(comment.id)", html: comment.text,
+                            reactions: (comment.reactions ?? []).filter { ($0.count ?? 0) > 0 }.map {
+                                WorkReaction(id: $0.type, count: $0.count ?? 0, isMine: $0.isCurrentUserEngaged ?? false)
+                            })
             }
             return item
         }
@@ -122,21 +186,53 @@ public struct AzureProjectsProvider: ProjectsProvider {
         async let plans = off { try $0.decode(AzClassificationNode.self, project: container,
                                               path: "wit/classificationnodes/iterations",
                                               query: [("$depth", "5")]) }
+        async let areas = off { try $0.decode(AzClassificationNode.self, project: container,
+                                              path: "wit/classificationnodes/areas", query: [("$depth", "6")]) }
         async let people = off { cli in
             let team = try self.team ?? Self.defaultTeam(project: container, cli: cli)
             return try cli.decode(AzList<AzTeamMember>.self, project: nil, path: "projects/\(AzureCLI.encode(container))/teams/\(AzureCLI.encode(team))/members").value
         }
+        async let types = off { try $0.decode(AzList<AzWorkItemType>.self, project: container,
+                                              path: "wit/workitemtypes").value }
+        async let repositories = off { try $0.decode(AzList<AzGitRepo>.self, project: container,
+                                                     path: "git/repositories").value }
+        let kinds = ((try? await types) ?? []).filter { $0.isDisabled != true }.map(\.name)
+        let states = await statesByKind(kinds, project: container)
+        var closed = Set(states.values.flatMap { $0 }.filter(\.isClosed).map(\.name))
+        if closed.isEmpty { closed = workflow.closedStates.map(Self.titleCase).reduce(into: Set<String>()) { $0.insert($1) } }
         return WorkMetadata(tags: ((try? await tags) ?? []).map { WorkTag(name: $0.name) },
                             plans: (try? await plans).map { Self.plans(from: $0) } ?? [],
-                            people: ((try? await people) ?? []).compactMap { $0.identity }.map(Self.person))
+                            people: ((try? await people) ?? []).compactMap { $0.identity }.map(Self.person),
+                            kinds: kinds,
+                            areas: (try? await areas).map { Self.areaPaths(from: $0) } ?? [],
+                            priorities: [1, 2, 3, 4],
+                            statesByKind: states.mapValues { $0.map(\.name) }, closedStates: closed,
+                            repositories: ((try? await repositories) ?? []).map(\.name).sorted())
+    }
+
+    /// Each type's own states, in the order the process lists them.
+    func statesByKind(_ kinds: [String], project: String) async -> [String: [AzWorkItemType.State]] {
+        await withTaskGroup(of: (String, [AzWorkItemType.State]).self) { group in
+            for kind in kinds {
+                group.addTask {
+                    let found = try? await off { try $0.decode(AzList<AzWorkItemType.State>.self, project: project,
+                                                               path: "wit/workitemtypes/\(AzureCLI.encode(kind))/states").value }
+                    return (kind, found ?? [])
+                }
+            }
+            var all: [String: [AzWorkItemType.State]] = [:]
+            for await (kind, states) in group where !states.isEmpty { all[kind] = states }
+            return all
+        }
     }
 
     public func create(_ draft: WorkItemDraft) async throws -> Int? {
         let workflow = workflow
         let body = AzureJSON.text(Self.createOperations(draft))
+        let type = draft.kind ?? workflow.newItemType
         let created = try await off { cli in
             try cli.decode(AzWorkItem.self, project: draft.container,
-                           path: "wit/workitems/$" + AzureCLI.encode(workflow.newItemType), method: "POST",
+                           path: "wit/workitems/$" + AzureCLI.encode(type), method: "POST",
                            body: body, contentType: "application/json-patch+json")
         }
         return created.id
@@ -171,27 +267,61 @@ public struct AzureProjectsProvider: ProjectsProvider {
     }
 
     /// Boards belong to a project's team, so an id carries its project:
-    /// `Project|Board`.
+    /// `Project|Board`, or `Project|Team|Board` when every team is listed.
     static func split(_ id: String) throws -> (project: String, rest: String) {
         guard let bar = id.firstIndex(of: "|") else { throw AzureCLIError("That is not an Azure DevOps id.") }
         return (String(id[..<bar]), String(id[id.index(after: bar)...]))
     }
 
+    static func splitBoard(_ id: String) throws -> (project: String, team: String?, board: String) {
+        let (project, rest) = try split(id)
+        guard let bar = rest.firstIndex(of: "|") else { return (project, nil, rest) }
+        return (project, String(rest[..<bar]), String(rest[rest.index(after: bar)...]))
+    }
+
+    /// The teams whose boards a project lists.
+    func teamNames(project: String, cli: AzureCLI) throws -> [String] {
+        switch teams {
+        case .configured:
+            return [try team ?? Self.defaultTeam(project: project, cli: cli)]
+        case .all:
+            let found = try cli.decode(AzList<AzProject.Team>.self, project: nil,
+                                       path: "projects/\(AzureCLI.encode(project))/teams", query: [("$top", "200")]).value
+            return found.compactMap(\.name).sorted()
+        }
+    }
+
     public func boards() async throws -> [WorkBoardSummary] {
-        let team = team
-        let projects = projects
+        let projects = projects, all = teams == .all, mapped = onlyBoardsWithStateMappings
+        let provider = self
         return await withTaskGroup(of: [WorkBoardSummary].self) { group in
             for project in projects {
                 group.addTask {
-                    let found = try? await off { cli in
-                        let name = try team ?? Self.defaultTeam(project: project, cli: cli)
-                        return try cli.decode(AzList<AzBoardSummary>.self, project: project, team: name,
-                                              path: "work/boards").value
+                    let teamNames = (try? await off { try provider.teamNames(project: project, cli: $0) }) ?? []
+                    var rows: [WorkBoardSummary] = []
+                    for name in teamNames {
+                        let found = (try? await off { cli in
+                            try cli.decode(AzList<AzBoardSummary>.self, project: project, team: name,
+                                           path: "work/boards").value
+                        }) ?? []
+                        for board in found {
+                            if mapped {
+                                let detail = try? await off { cli in
+                                    try cli.decode(AzBoard.self, project: project, team: name,
+                                                   path: "work/boards/\(AzureCLI.encode(board.id))")
+                                }
+                                guard detail?.columns?.contains(where: { !($0.stateMappings ?? [:]).isEmpty }) == true else {
+                                    continue
+                                }
+                            }
+                            var title = board.name
+                            if all, teamNames.count > 1 { title = "\(name): \(title)" }
+                            if projects.count > 1 { title = "\(project): \(title)" }
+                            rows.append(WorkBoardSummary(id: all ? "\(project)|\(name)|\(board.id)" : "\(project)|\(board.id)",
+                                                         title: title))
+                        }
                     }
-                    return (found ?? []).map {
-                        WorkBoardSummary(id: "\(project)|\($0.id)",
-                                         title: projects.count > 1 ? "\(project): \($0.name)" : $0.name)
-                    }
+                    return rows
                 }
             }
             var all: [WorkBoardSummary] = []
@@ -201,52 +331,67 @@ public struct AzureProjectsProvider: ProjectsProvider {
     }
 
     public func board(id: String) async throws -> WorkBoard {
-        let (project, boardID) = try Self.split(id)
-        let team = team, workflow = workflow
+        let (project, boardTeam, boardID) = try Self.splitBoard(id)
+        let team = team, workflow = workflow, limit = boardLimit
         return try await off { cli in
-            let name = try team ?? Self.defaultTeam(project: project, cli: cli)
+            let name = try boardTeam ?? team ?? Self.defaultTeam(project: project, cli: cli)
             let board = try cli.decode(AzBoard.self, project: project, team: name,
                                        path: "work/boards/\(AzureCLI.encode(boardID))")
             guard let field = board.fields?.columnField?.referenceName else {
                 throw AzureCLIError("\(board.name) has no column field.")
             }
             let types = Set((board.allowedMappings ?? [:]).values.flatMap { $0.keys })
+                .union((board.columns ?? []).flatMap { ($0.stateMappings ?? [:]).keys })
             guard !types.isEmpty else { throw AzureCLIError("\(board.name) lists no work item types.") }
-            let ids = try Self.wiql(Self.boardQuery(project: project, types: types.sorted(), workflow: workflow),
-                                    project: project, cli: cli)
-            let rows = try Self.rawItems(ids, project: project, fields: Self.listFields + [field], cli: cli)
-            return Self.workBoard(board, project: project, field: field, rows: rows, cli: cli)
+            // Closed items of the board's types come too: they are what its
+            // outgoing column holds.
+            let query = Self.boardQuery(project: project, types: types.sorted(), workflow: workflow, includeClosed: true)
+            let ids = try Self.wiql(query, project: project, cli: cli, limit: limit + 1)
+            let read = Array(ids.prefix(limit))
+            let rows = try Self.rawItems(read, project: project, fields: Self.listFields + [field], cli: cli)
+            return Self.workBoard(board, project: project, team: boardTeam, field: field, rows: rows, cli: cli,
+                                  workflow: workflow, truncated: ids.count > read.count, limit: limit)
         }
     }
 
+    /// Moves a card by setting the state its column maps to for the item's
+    /// type, or the column field itself when the board keeps no mapping.
     public func move(_ card: WorkBoardCard, on board: WorkBoard, to column: WorkBoardColumn) async throws {
         guard let field = board.context[Self.fieldKey], let project = board.context[Self.projectKey],
               let number = Int(card.id) else {
             throw AzureCLIError("The board has no column field.")
         }
         guard column.acceptsDrops else { throw AzureCLIError("Cards cannot be moved into \(column.name).") }
-        let body = AzureJSON.text([["op": "add", "path": "/fields/" + field, "value": column.name]])
+        let body = AzureJSON.text(Self.moveOperations(card: card, board: board, column: column, field: field))
         try await off { cli in
             try cli.request(method: "PATCH", project: project, path: "wit/workitems/\(number)", body: body,
                             contentType: "application/json-patch+json")
         }
     }
 
+    static func moveOperations(card: WorkBoardCard, board: WorkBoard, column: WorkBoardColumn,
+                               field: String) -> [[String: Any]] {
+        if let type = card.item?.kind, let state = board.stateMappings[type]?[column.name] {
+            return [["op": "add", "path": "/fields/System.State", "value": state]]
+        }
+        return [["op": "add", "path": "/fields/" + field, "value": column.name]]
+    }
+
     static let fieldKey = "columnField"
     static let projectKey = "project"
+    static let teamKey = "team"
 
     // MARK: Queries
 
     public func savedQueries() async throws -> [WorkQuerySummary] {
-        let projects = projects, cli = cli
+        let projects = projects, cli = cli, roots = queryRoots
         return await withTaskGroup(of: [WorkQuerySummary].self) { group in
             for project in projects {
                 group.addTask {
-                    let roots = try? await off {
-                        try $0.decode(AzList<AzQuery>.self, project: project, path: "wit/queries",
-                                      query: [("$depth", "2")]).value
+                    let found = try? await off { cli in
+                        try Self.walkQueries(cli: cli, project: project, roots: roots)
                     }
-                    return Self.flatten(roots ?? []).map { Self.summary($0, project: project, cli: cli) }
+                    return Self.flatten(found ?? []).map { Self.summary($0, project: project, cli: cli) }
                 }
             }
             var found: [String: [WorkQuerySummary]] = [:]
@@ -258,10 +403,35 @@ public struct AzureProjectsProvider: ProjectsProvider {
         }
     }
 
+    /// The query tree, with the text of each query. A folder deeper than one
+    /// read reaches is read again from there, down to `maxQueryDepth`.
+    static func walkQueries(cli: AzureCLI, project: String, roots: [String]) throws -> [AzQuery] {
+        let top = try cli.decode(AzList<AzQuery>.self, project: project, path: "wit/queries",
+                                 query: [("$depth", "2"), ("$expand", "wiql")]).value
+        let wanted = roots.map { $0.lowercased() }
+        let chosen = wanted.isEmpty ? top : top.filter { wanted.contains($0.name.lowercased()) }
+        return chosen.map { deepen($0, cli: cli, project: project, depth: 0) }
+    }
+
+    static let maxQueryDepth = 8
+
+    static func deepen(_ node: AzQuery, cli: AzureCLI, project: String, depth: Int) -> AzQuery {
+        guard node.isFolder == true else { return node }
+        var node = node
+        if node.children == nil, node.hasChildren == true, depth < maxQueryDepth,
+           let read = try? cli.decode(AzQuery.self, project: project, path: "wit/queries/\(AzureCLI.encode(node.id))",
+                                      query: [("$depth", "2"), ("$expand", "wiql")]) {
+            node.children = read.children
+        }
+        node.children = node.children?.map { deepen($0, cli: cli, project: project, depth: depth + 1) }
+        return node
+    }
+
     static func summary(_ query: AzQuery, project: String, cli: AzureCLI) -> WorkQuerySummary {
         WorkQuerySummary(id: "\(project)|\(query.id)", title: query.name, container: project, kind: query.kind,
                          folder: query.folder,
-                         url: "\(cli.organization)/\(AzureCLI.encode(project))/_queries/query/\(AzureCLI.encode(query.id))/")
+                         url: "\(cli.organization)/\(AzureCLI.encode(project))/_queries/query/\(AzureCLI.encode(query.id))/",
+                         text: query.wiql)
     }
 
     /// The most rows one query reads.

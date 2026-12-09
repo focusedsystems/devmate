@@ -20,7 +20,7 @@ struct WorkBoardView: View {
                         ProgressView("Reading the board…").padding(40)
                     }
                 } else {
-                    let columns = model.grouping.columns(for: model.visible, vocabulary: model.vocabulary)
+                    let columns = model.groupedColumns()
                     ForEach(columns) { column in
                         groupedColumn(column)
                     }

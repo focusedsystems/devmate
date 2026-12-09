@@ -447,6 +447,8 @@ public struct GitHubIssue: Codable, Hashable, Sendable, Identifiable {
     /// Only in the detail view.
     public var body: String?
     public var comments: [GitHubComment]?
+    /// Only when read from an API that says so.
+    public var locked: Bool?
 
     public var id: String { "\(repo)#\(number)" }
     public var isOpen: Bool { state.uppercased() == "OPEN" }
