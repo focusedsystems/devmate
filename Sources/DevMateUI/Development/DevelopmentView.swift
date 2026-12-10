@@ -13,6 +13,7 @@ public struct DevelopmentView: View {
     private let controls: DevMateControlsPlacement
     private let pullFilters: AnyView?
     @Environment(\.devMateLightboxInWindow) private var lightboxInWindow
+    @Environment(\.devMateGraphsButtonHidden) private var graphsButtonHidden
 
     /// The lists read themselves again every two minutes and when the window
     /// becomes key, and the view has no refresh button. `onRefresh` replaces
@@ -60,7 +61,7 @@ public struct DevelopmentView: View {
                         PaneSegmentPicker(selection: $model.segment, segments: model.segments)
                     }
                 } actions: {
-                    DevelopmentGraphsButton()
+                    if !graphsButtonHidden { DevelopmentGraphsButton() }
                     DevInboxButton(model: model)
                     model.slots.toolbar()
                 }
@@ -128,7 +129,7 @@ public struct DevelopmentView: View {
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            DevelopmentGraphsButton()
+            if !graphsButtonHidden { DevelopmentGraphsButton() }
             DevInboxButton(model: model)
             model.slots.toolbar()
         }

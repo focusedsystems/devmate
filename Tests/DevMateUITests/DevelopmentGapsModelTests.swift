@@ -11,6 +11,7 @@ private final class GapsProvider: DevelopmentProvider, @unchecked Sendable {
     var runList: [DevPipelineRun] = []
     var discoveredPulls: [DevPullRequest]?
     var discoveredRuns: [DevPipelineRun]?
+    var refreshedRuns: [DevPipelineRun]?
     var discoveredCommits: [DevCommit]?
     var discoveryFailure: Error?
     var kindValue: RepoProviderKind = .github
@@ -55,6 +56,7 @@ private final class GapsProvider: DevelopmentProvider, @unchecked Sendable {
         if let discoveryFailure { throw discoveryFailure }
         return discoveredRuns
     }
+    func refreshDiscoveredRuns() async throws -> [DevPipelineRun]? { refreshedRuns }
     func discoverCommits(since date: Date?) async throws -> [DevCommit]? {
         if let discoveryFailure { throw discoveryFailure }
         return discoveredCommits
@@ -344,6 +346,24 @@ final class DevelopmentGapsModelTests: XCTestCase {
         development.loadRuns(force: true)
         await wait { development.runs.value.first { $0.runID == 2 }?.state == .failed }
         XCTAssertEqual(Set(development.allRuns.map(\.runID)), [1, 2])
+    }
+
+    func testBetweenDiscoveriesTheHostRereadsItsDiscoveredRuns() async {
+        let provider = GapsProvider()
+        let now = Date().timeIntervalSince1970
+        provider.discoveredRuns = [run(5, repo: "elsewhere", state: .running, finished: false, started: now - 60)]
+        let development = model(provider)
+        development.usesPipelineRefreshPolicy = true
+        development.loadRuns(force: true)
+        await wait { development.runs.loadedAt != nil }
+        XCTAssertEqual(development.allRuns.first { $0.runID == 5 }?.state, .running)
+        // The next read is not a discovery, so only the refresh answers.
+        provider.discoveredRuns = nil
+        provider.refreshedRuns = [run(5, repo: "elsewhere", state: .succeeded, started: now - 60)]
+        development.runs.isLoading = false
+        development.loadRuns(force: true)
+        await wait { development.allRuns.first { $0.runID == 5 }?.state == .succeeded }
+        XCTAssertEqual(development.allRuns.filter { $0.runID == 5 }.count, 1)
     }
 
     func testRefreshIfDueWaitsForTheCadenceAndStaysQuietWhenOff() async {

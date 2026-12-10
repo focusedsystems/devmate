@@ -7,7 +7,7 @@ import SwiftUI
 struct ProjectsMineStrip: View {
     @ObservedObject var model: ProjectsModel
     let header: AnyView?
-    @AppStorage("devmate.projects.widgetsExpanded") private var showsWidgets = true
+    @AppStorage(DevMateGraphs.projectsChartsShownKey) private var showsWidgets = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -25,6 +25,7 @@ struct ProjectsMineStrip: View {
 struct ProjectsTileBar: View {
     @ObservedObject var model: ProjectsModel
     @Binding var showsWidgets: Bool
+    @Environment(\.devMateGraphsButtonHidden) private var graphsButtonHidden
 
     var body: some View {
         let stats = model.tileStats
@@ -57,14 +58,16 @@ struct ProjectsTileBar: View {
                 .padding(.vertical, 2)
             }
             .scrollIndicators(.hidden)
-            Button {
-                showsWidgets.toggle()
-            } label: {
-                Image(systemName: showsWidgets ? "chevron.up" : "chart.pie")
+            if !graphsButtonHidden {
+                Button {
+                    showsWidgets.toggle()
+                } label: {
+                    Image(systemName: showsWidgets ? "chevron.up" : "chart.pie")
+                }
+                .buttonStyle(.borderless)
+                .help(showsWidgets ? "Hide the charts" : "Show the charts")
+                .accessibilityLabel(showsWidgets ? "Hide charts" : "Show charts")
             }
-            .buttonStyle(.borderless)
-            .help(showsWidgets ? "Hide the charts" : "Show the charts")
-            .accessibilityLabel(showsWidgets ? "Hide charts" : "Show charts")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

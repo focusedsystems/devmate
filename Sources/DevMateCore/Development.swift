@@ -616,6 +616,11 @@ public protocol DevelopmentProvider: Sendable {
     func discoverPulls() async throws -> [DevPullRequest]?
     /// Recent runs beyond the registry's repositories. Nil by default.
     func discoverRuns() async throws -> [DevPipelineRun]?
+    /// Runs beyond the registry's repositories read again between
+    /// discoveries, under `usesPipelineRefreshPolicy`: for example the
+    /// active ones, or a few sources in turn. The rows update the list in
+    /// place. Nil, the default, leaves those runs as discovery last read them.
+    func refreshDiscoveredRuns() async throws -> [DevPipelineRun]?
     /// Recent commits beyond the registry's repositories, made since `date`.
     /// Nil by default.
     func discoverCommits(since date: Date?) async throws -> [DevCommit]?
@@ -679,6 +684,7 @@ public extension DevelopmentProvider {
     func latestRun(definition: String, in repo: DevRepo) throws -> DevPipelineRun? { throw SingleItemUnsupported() }
     func discoverPulls() async throws -> [DevPullRequest]? { nil }
     func discoverRuns() async throws -> [DevPipelineRun]? { nil }
+    func refreshDiscoveredRuns() async throws -> [DevPipelineRun]? { nil }
     func discoverCommits(since date: Date?) async throws -> [DevCommit]? { nil }
 
     func pendingApprovals(for runs: [DevPipelineRun], in repo: DevRepo) async throws -> [Int: [RunApproval]] {
