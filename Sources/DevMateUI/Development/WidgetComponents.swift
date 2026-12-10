@@ -9,7 +9,41 @@ enum AppTextStyle {
 }
 
 /// The storage key for whether the Development graphs are hidden.
-let developmentGraphsCollapsedKey = "devmate.development.graphsCollapsed"
+let developmentGraphsCollapsedKey = DevMateGraphs.developmentHiddenKey
+
+/// Where the Development graphs and the Projects charts keep whether they
+/// show, for an app that puts its own Graphs button in the window toolbar.
+/// Pair it with `devMateGraphsButtonHidden()` so the views do not draw a
+/// second one.
+public enum DevMateGraphs {
+    /// A Bool in the standard user defaults: true while the Development
+    /// graphs are hidden. They start hidden.
+    public static let developmentHiddenKey = "devmate.development.graphsCollapsed"
+    /// A Bool in the standard user defaults: true while the charts below
+    /// the Projects tiles show. They start shown.
+    public static let projectsChartsShownKey = "devmate.projects.widgetsExpanded"
+}
+
+private struct GraphsButtonHiddenKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Whether the app draws the Graphs button, so the views leave theirs out.
+    var devMateGraphsButtonHidden: Bool {
+        get { self[GraphsButtonHiddenKey.self] }
+        set { self[GraphsButtonHiddenKey.self] = newValue }
+    }
+}
+
+public extension View {
+    /// Leaves out the Development Graphs button and the Projects charts
+    /// toggle, for an app whose own toolbar button writes the
+    /// `DevMateGraphs` keys instead.
+    func devMateGraphsButtonHidden(_ hidden: Bool = true) -> some View {
+        environment(\.devMateGraphsButtonHidden, hidden)
+    }
+}
 
 /// A strip of chart cards, shown or hidden from the Graphs button. With
 /// `maxHeight`, a strip taller than that scrolls inside itself rather than

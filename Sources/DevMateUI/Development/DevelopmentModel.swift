@@ -646,10 +646,16 @@ public final class DevelopmentModel: ObservableObject {
                 guard let self, self.runs.isLoading, !self.usesPipelineRefreshPolicy else { return }
                 self.runs = self.runs.partial(rows: newest(rows), errors: errors)
             }) { provider, repo in try provider.runs(in: repo) }
-            let extra = discovering
-                ? await discover(repository: { ($0.repoID, $0.repo) }) { try await $0.discoverRuns() }
-                : (rows: [DevPipelineRun](), errors: runDiscoveryErrors, succeeded: 0)
-            if discovering { runDiscoveryErrors = extra.errors }
+            var extra: (rows: [DevPipelineRun], errors: [String], succeeded: Int)
+            if discovering {
+                extra = await discover(repository: { ($0.repoID, $0.repo) }) { try await $0.discoverRuns() }
+                runDiscoveryErrors = extra.errors
+            } else {
+                // Between discoveries, the hosts read their discovered runs
+                // again where they can; the last discovery's errors stay.
+                extra = await discover(repository: { ($0.repoID, $0.repo) }) { try await $0.refreshDiscoveredRuns() }
+                extra.errors = (runDiscoveryErrors + extra.errors).sorted()
+            }
             let known = Set(found.rows.map(\.id))
             var sorted = newest(found.rows + extra.rows.filter { !known.contains($0.id) })
             let errors = (found.errors + extra.errors).sorted()
