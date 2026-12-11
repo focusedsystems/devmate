@@ -9,18 +9,29 @@ public struct DevCommit: Codable, Hashable, Identifiable, Sendable {
     public var sha: String
     public var message: String
     public var author: String?
+    /// The author's account on the host, when the host gives one apart
+    /// from the name shown.
+    public var authorLogin: String?
     public var date: Date?
     public var url: String
     /// The branch the commit was read from, the repository's default.
     public var branch: String?
 
     public var id: String { repoID + "@" + sha }
+
+    /// Whether `viewer` made it, by the name shown or the account. Names are
+    /// compared without case.
+    public func isAuthored(by viewer: DevViewer?) -> Bool {
+        guard let viewer, !viewer.names.isEmpty else { return false }
+        return [author, authorLogin].contains { $0.map { viewer.names.contains($0.lowercased()) } ?? false }
+    }
     public var shortSHA: String { String(sha.prefix(7)) }
     public var subject: String { message.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? message }
 
     public init(repoID: String, repo: String, sha: String, message: String, author: String?, date: Date?, url: String,
-                branch: String? = nil) {
+                branch: String? = nil, authorLogin: String? = nil) {
         self.branch = branch
+        self.authorLogin = authorLogin
         self.repoID = repoID
         self.repo = repo
         self.sha = sha

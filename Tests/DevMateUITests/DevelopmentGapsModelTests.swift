@@ -32,7 +32,14 @@ private final class GapsProvider: DevelopmentProvider, @unchecked Sendable {
         return []
     }
 
-    func runs(in repo: DevRepo) throws -> [DevPipelineRun] { runList.filter { $0.repoID == repo.id } }
+    /// A repository whose runs wait until `gate` is signalled.
+    var held: String?
+    let gate = DispatchSemaphore(value: 0)
+
+    func runs(in repo: DevRepo) throws -> [DevPipelineRun] {
+        if repo.id == lock.withLock({ held }) { gate.wait() }
+        return runList.filter { $0.repoID == repo.id }
+    }
     func rerun(_ run: DevPipelineRun, in repo: DevRepo, failedOnly: Bool) throws {}
     func cancel(_ run: DevPipelineRun, in repo: DevRepo) throws {}
     func log(of run: DevPipelineRun, in repo: DevRepo) throws -> String { "" }
@@ -229,6 +236,52 @@ final class DevelopmentGapsModelTests: XCTestCase {
         provider.approvals = [:]
         await development.refreshApprovals()
         XCTAssertNil(development.runFilter)
+    }
+
+    // MARK: Refreshing in place
+
+    func testARefreshKeepsTheLastRunsAndTheSelectionUntilItFinishes() async {
+        let provider = GapsProvider()
+        provider.runList = [run(1, repo: "one", started: 20), run(2, repo: "two", started: 10)]
+        let development = model(provider, names: ["one", "two"])
+        development.loadRuns(force: true)
+        await wait { development.runs.loadedAt != nil }
+        XCTAssertEqual(development.runs.value.count, 2)
+        development.selectedRun = development.runs.value.last?.id
+        provider.held = "example/two"
+        let refresh = development.loadRuns(force: true)
+        // The first repository answers at once; the list must not shrink to it.
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(development.runs.isLoading)
+        XCTAssertEqual(development.runs.value.map(\.runID), [1, 2])
+        XCTAssertEqual(development.run?.runID, 2)
+        provider.gate.signal()
+        await refresh?.value
+        XCTAssertEqual(development.runs.value.map(\.runID), [1, 2])
+        XCTAssertEqual(development.run?.runID, 2)
+    }
+
+    // MARK: Mine and Others on commits
+
+    func testMineAndOthersFilterCommitsByTheSignedInAccount() {
+        let viewer = DevViewer(names: ["octocat"])
+        let mine = DevCommit(repoID: "example/one", repo: "one", sha: "a1", message: "Mine", author: "Octo Cat", date: nil,
+                             url: "https://example.invalid/a1", authorLogin: "OctoCat")
+        let theirs = DevCommit(repoID: "example/one", repo: "one", sha: "b2", message: "Theirs", author: "Someone",
+                               date: nil, url: "https://example.invalid/b2", authorLogin: "someone")
+        XCTAssertTrue(mine.isAuthored(by: viewer))
+        XCTAssertFalse(theirs.isAuthored(by: viewer))
+        XCTAssertFalse(mine.isAuthored(by: nil))
+        let development = model(GapsProvider())
+        development.commits.value = [mine, theirs]
+        development.viewers[.github] = viewer
+        XCTAssertEqual(development.mineCommitCount, 1)
+        XCTAssertEqual(development.othersCommitCount, 1)
+        development.pullsOnlyMine = true
+        XCTAssertEqual(development.visibleCommits.map(\.sha), ["a1"])
+        development.pullsOnlyOthers = true
+        XCTAssertFalse(development.pullsOnlyMine)
+        XCTAssertEqual(development.visibleCommits.map(\.sha), ["b2"])
     }
 
     // MARK: Removing pulls

@@ -7,10 +7,10 @@ import SwiftUI
 /// itself again every thirty seconds.
 struct DevPipelinesView: View {
     @ObservedObject var model: DevelopmentModel
-    @AppStorage("devmate.development.pipelinesFraction") private var fraction = 0.42
+    @AppStorage("devmate.development.pipelinesDetailShare") private var fraction = 0.0
 
     var body: some View {
-        DetailSplitView(fraction: $fraction, showsDetail: model.run != nil, minLeading: 340, minTrailing: 480) {
+        DetailSplitView(fraction: $fraction, showsDetail: true, minLeading: 340, minTrailing: 480) {
             VStack(spacing: 0) {
                 filterBar
                 Divider()
@@ -18,7 +18,12 @@ struct DevPipelinesView: View {
                 list
             }
         } trailing: {
-            if let run = model.run { DevRunDetailPane(model: model, run: run).id(run.id) }
+            if let run = model.run {
+                DevRunDetailPane(model: model, run: run).id(run.id)
+            } else {
+                DevNothingSelected(title: "No Run Selected", systemImage: "play.circle",
+                                   detail: "Choose a run to see its stages, jobs and log.")
+            }
         }
         .task {
             while !Task.isCancelled {
@@ -76,6 +81,7 @@ struct DevPipelinesView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .splitSidebarFit()
     }
 
     private var list: some View {

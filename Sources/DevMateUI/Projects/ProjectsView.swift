@@ -82,26 +82,24 @@ public struct ProjectsView: View {
             }
     }
 
+    /// The view switch and its controls sit in the window's toolbar at every
+    /// placement, so the tab adds no row of its own; the placements differ
+    /// only in whose search field filters the items.
     @ViewBuilder
     private var placed: some View {
-        switch controls {
-        case .windowToolbar:
+        if controls.showsOwnSearch {
             pane
-                .toolbar {
-                    ToolbarItemGroup(placement: .navigation) {
-                        ProjectsControls(model: model, newContainer: $newContainer)
-                    }
-                }
+                .toolbar { controlsToolbar }
                 .searchable(text: $model.query.search, placement: .toolbar, prompt: searchPrompt)
-        case .pane, .paneWithoutSearch:
-            VStack(spacing: 0) {
-                PaneHeader(search: controls.showsPaneSearch ? $model.query.search : nil, prompt: searchPrompt) {
-                    HStack(spacing: 8) { ProjectsControls(model: model, newContainer: $newContainer) }
-                } actions: {
-                    EmptyView()
-                }
-                pane
-            }
+        } else {
+            pane.toolbar { controlsToolbar }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var controlsToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            ProjectsControls(model: model, newContainer: $newContainer)
         }
     }
 
@@ -119,7 +117,7 @@ public struct ProjectsView: View {
             if model.mode == .mine { ProjectsMineStrip(model: model, header: mineHeader) }
             DirectHitBanner(model: model)
             DetailSplitView(fraction: $model.detailFraction, showsDetail: model.selectedItem != nil,
-                            minLeading: 360, minTrailing: 400) {
+                            minLeading: 360, minTrailing: 400, leadingIsSidebar: false) {
                 Group {
                     switch model.mode {
                     case .board: WorkBoardView(model: model)

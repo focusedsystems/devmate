@@ -20,8 +20,10 @@ public struct DevelopmentView: View {
     /// that read, for an app that refreshes more than this tab.
     /// `showsNavigation: false` leaves out the segment bar, for an app that
     /// supplies its own control and sets `model.segment` itself.
-    /// `controls: .pane` moves every control, the search field and the app's
-    /// `slots.toolbar` out of the window's toolbar into a header in the view.
+    /// `controls` says whose search field filters the lists: this view's, in
+    /// the toolbar, or with `.paneWithoutSearch` the app's own, which drives
+    /// `model.search`. The views switch and the actions are in the window's
+    /// toolbar either way.
     /// `pullFilters` leads the Pulls filter bar, for an app's own filters such
     /// as a host switch; build them from `DevFilterChip` so they match.
     public init(model: DevelopmentModel, onRefresh: (() -> Void)? = nil, showsNavigation: Bool = true,
@@ -46,27 +48,19 @@ public struct DevelopmentView: View {
             }
     }
 
+    /// The views switch sits in the window's toolbar beside Back and
+    /// Forward, and the actions at its right, at every placement, as
+    /// FleetMate had them: the tab adds no row of its own above its lists.
+    /// The placements differ only in whose search field filters the lists.
     @ViewBuilder
     private var placed: some View {
-        switch controls {
-        case .windowToolbar:
+        if controls.showsOwnSearch {
             pane
                 .toolbar { toolbar }
                 .searchable(text: $model.search, placement: .toolbar, prompt: searchPrompt)
                 .onSubmit(of: .search) { submitSearch() }
-        case .pane, .paneWithoutSearch:
-            VStack(spacing: 0) {
-                PaneHeader(search: controls.showsPaneSearch ? $model.search : nil, prompt: searchPrompt, onSubmit: submitSearch) {
-                    if showsNavigation {
-                        PaneSegmentPicker(selection: $model.segment, segments: model.segments)
-                    }
-                } actions: {
-                    if !graphsButtonHidden { DevelopmentGraphsButton() }
-                    DevInboxButton(model: model)
-                    model.slots.toolbar()
-                }
-                pane
-            }
+        } else {
+            pane.toolbar { toolbar }
         }
     }
 
@@ -169,6 +163,20 @@ enum DevWeb {
         if total < 60 { return "\(total)s" }
         if total < 3600 { return "\(total / 60)m \(total % 60)s" }
         return "\(total / 3600)h \((total % 3600) / 60)m"
+    }
+}
+
+/// The detail column while nothing in the list is selected, so the list
+/// keeps its width instead of filling the window, as Mail's "No Message
+/// Selected" does.
+struct DevNothingSelected: View {
+    let title: String
+    let systemImage: String
+    let detail: String
+
+    var body: some View {
+        ContentUnavailableView(title, systemImage: systemImage, description: Text(detail))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -319,14 +327,14 @@ struct DevLogTextView: NSViewRepresentable {
 /// grouped by where they come from, beside the selected one's SKILL.md.
 struct DevSkillsView: View {
     @ObservedObject var model: DevelopmentModel
-    @AppStorage("devmate.development.skillsFraction") private var fraction = 0.42
+    @AppStorage("devmate.development.skillsDetailShare") private var fraction = 0.0
     @State private var kind: SkillCatalog.Kind?
 
     /// The skills, hooks and standards shown, narrowed by the kind chips.
     private var shown: [SkillCatalog.Skill] { model.visibleSkills.filter { kind == nil || $0.kind == kind } }
 
     var body: some View {
-        DetailSplitView(fraction: $fraction, showsDetail: model.skill != nil, minLeading: 320, minTrailing: 320) {
+        DetailSplitView(fraction: $fraction, showsDetail: true, minLeading: 320, minTrailing: 320) {
             VStack(spacing: 0) {
                 HStack(spacing: 4) {
                     DevFilterChip(title: "All", count: model.visibleSkills.count, isOn: kind == nil) { kind = nil }
@@ -340,6 +348,7 @@ struct DevSkillsView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
+                .splitSidebarFit()
                 HStack(spacing: 6) {
                     Text("\(shown.count) items").monospacedDigit()
                     Spacer(minLength: 0)
@@ -353,7 +362,12 @@ struct DevSkillsView: View {
                 list
             }
         } trailing: {
-            if let skill = model.skill { DevSkillDetail(skill: skill, provider: model.provider) }
+            if let skill = model.skill {
+                DevSkillDetail(skill: skill, provider: model.provider)
+            } else {
+                DevNothingSelected(title: "No Skill Selected", systemImage: "wand.and.stars",
+                                   detail: "Choose a skill, hook or standard to read it.")
+            }
         }
     }
 
@@ -401,7 +415,7 @@ struct DevSkillsView: View {
                 }
             }
         }
-        .listStyle(.inset)
+        .listStyle(.sidebar)
         .contextMenu(forSelectionType: SkillCatalog.Skill.ID.self) { ids in
             if let skill = rows.first(where: { ids.contains($0.id) }) {
                 Button(skill.kind == .skill ? "Open SKILL.md" : "Open") { GitFilesPanel.openInTextEditor(skill.file) }

@@ -69,6 +69,32 @@ struct DevHostChips: View {
     }
 }
 
+/// Mine and Others, after the host chips in Pulls and Commits: the same two
+/// chips, in the same order, with the same meaning in each list. Mine is what
+/// the signed-in person made or is part of, Others is what someone else made.
+/// Turning one on turns the other off, and the choice holds in both lists.
+/// The counts show once a host has said who is signed in.
+struct DevOwnershipChips: View {
+    @ObservedObject var model: DevelopmentModel
+    let mine: Int
+    let others: Int
+    let mineHelp: String
+    let othersHelp: String
+
+    var body: some View {
+        DevFilterChip(title: "Mine", count: model.viewers.isEmpty ? nil : mine,
+                      tint: .accentColor, isOn: model.pullsOnlyMine) {
+            model.pullsOnlyMine.toggle()
+        }
+        .help(mineHelp)
+        DevFilterChip(title: "Others", count: model.viewers.isEmpty ? nil : others,
+                      tint: .accentColor, isOn: model.pullsOnlyOthers) {
+            model.pullsOnlyOthers.toggle()
+        }
+        .help(othersHelp)
+    }
+}
+
 /// "All repositories", or one repository, picked from the hosts and their
 /// owners or projects, each with how many rows it has.
 struct DevRepoFilterMenu: View {

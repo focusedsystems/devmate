@@ -22,10 +22,10 @@ final class PaneControlsTests: XCTestCase {
                                        isARepeat: false, keyCode: 3))
     }
 
-    func testOnlyThePanePlacementDrawsItsOwnSearch() {
-        XCTAssertTrue(DevMateControlsPlacement.pane.showsPaneSearch)
-        XCTAssertFalse(DevMateControlsPlacement.paneWithoutSearch.showsPaneSearch)
-        XCTAssertFalse(DevMateControlsPlacement.windowToolbar.showsPaneSearch)
+    func testOnlyPaneWithoutSearchLeavesSearchToTheApp() {
+        XCTAssertTrue(DevMateControlsPlacement.pane.showsOwnSearch)
+        XCTAssertFalse(DevMateControlsPlacement.paneWithoutSearch.showsOwnSearch)
+        XCTAssertTrue(DevMateControlsPlacement.windowToolbar.showsOwnSearch)
     }
 
     func testOnlyPlainCommandFIsFind() throws {

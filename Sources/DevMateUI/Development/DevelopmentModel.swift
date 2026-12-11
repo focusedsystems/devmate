@@ -297,16 +297,17 @@ public final class DevelopmentModel: ObservableObject {
     @Published var busyRuns: Set<DevPipelineRun.ID> = []
     @Published private(set) var checkingOut: Set<DevPullRequest.ID> = []
 
-    /// Pulls shows only pull requests the signed-in person opened or reviews.
-    /// Turning it on turns Others off.
+    /// Mine: Pulls shows only pull requests the signed-in person opened or
+    /// reviews, and Commits only the commits they made. Turning it on turns
+    /// Others off.
     @Published public var pullsOnlyMine: Bool {
         didSet {
             defaults.set(pullsOnlyMine, forKey: Self.mineKey)
             if pullsOnlyMine, pullsOnlyOthers { pullsOnlyOthers = false }
         }
     }
-    /// Pulls shows only pull requests someone else opened, the opposite of
-    /// Mine. Turning it on turns Mine off.
+    /// Others: Pulls and Commits show only what someone else opened or made,
+    /// the opposite of Mine. Turning it on turns Mine off.
     @Published public var pullsOnlyOthers: Bool {
         didSet {
             defaults.set(pullsOnlyOthers, forKey: Self.othersKey)
@@ -614,13 +615,17 @@ public final class DevelopmentModel: ObservableObject {
 
     @discardableResult
     func loadCommits(force: Bool = false) -> Task<Void, Never>? {
+        loadViewer()
         guard !commits.isLoading, force || commits.isStale else { return nil }
         commits.isLoading = true
+        // Rows read so far show only while the list has none; a refresh keeps
+        // the last rows, and the selection with them, until it finishes.
+        let showsProgress = commits.value.isEmpty
         let since = commitWindow.map { Date().addingTimeInterval(-$0) }
         return Task {
             let newest: @Sendable ([DevCommit]) -> [DevCommit] = { $0.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) } }
             let found = await gather(progress: { [weak self] rows, errors in
-                guard let self, self.commits.isLoading else { return }
+                guard let self, showsProgress, self.commits.isLoading else { return }
                 self.commits = self.commits.partial(rows: newest(rows), errors: errors)
             }) { provider, repo in
                 if let since { return try provider.commits(in: repo, since: since) }
@@ -639,11 +644,14 @@ public final class DevelopmentModel: ObservableObject {
     func loadRuns(force: Bool = false) -> Task<Void, Never>? {
         guard !runs.isLoading, force || runs.isStale else { return nil }
         runs.isLoading = true
+        // Rows read so far show only while the list has none; a refresh keeps
+        // the last rows, and the selection with them, until it finishes.
+        let showsProgress = runs.value.isEmpty
         let discovering = !usesPipelineRefreshPolicy || pipelineRefresh.needsDiscovery(now: Date())
         return Task {
             let newest: @Sendable ([DevPipelineRun]) -> [DevPipelineRun] = { $0.sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) } }
             let found = await gather(progress: { [weak self] rows, errors in
-                guard let self, self.runs.isLoading, !self.usesPipelineRefreshPolicy else { return }
+                guard let self, showsProgress, self.runs.isLoading, !self.usesPipelineRefreshPolicy else { return }
                 self.runs = self.runs.partial(rows: newest(rows), errors: errors)
             }) { provider, repo in try provider.runs(in: repo) }
             var extra: (rows: [DevPipelineRun], errors: [String], succeeded: Int)
@@ -765,6 +773,18 @@ public final class DevelopmentModel: ObservableObject {
         pull.isMine(viewer: viewers[host(ofRepo: pull.repoID)])
     }
 
+    /// Whether the signed-in person made this commit.
+    public func isMine(_ commit: DevCommit) -> Bool {
+        commit.isAuthored(by: viewers[host(ofRepo: commit.repoID)])
+    }
+
+    /// Whether someone other than the signed-in person made it. False while
+    /// the host has not said who is signed in.
+    public func isOthers(_ commit: DevCommit) -> Bool {
+        guard let viewer = viewers[host(ofRepo: commit.repoID)], !viewer.names.isEmpty else { return false }
+        return !commit.isAuthored(by: viewer)
+    }
+
     /// Whether someone other than the signed-in person opened it. False while
     /// the host has not said who is signed in.
     public func isOthers(_ pull: DevPullRequest) -> Bool {
@@ -776,10 +796,13 @@ public final class DevelopmentModel: ObservableObject {
         loadViewer()
         guard !pulls.isLoading, force || pulls.isStale else { return nil }
         pulls.isLoading = true
+        // Rows read so far show only while the list has none; a refresh keeps
+        // the last rows, and the selection with them, until it finishes.
+        let showsProgress = pulls.value.isEmpty
         return Task {
             let newest: @Sendable ([DevPullRequest]) -> [DevPullRequest] = { Self.sortedPulls($0, oldestFirst: false) }
             let found = await gather(progress: { [weak self] rows, errors in
-                guard let self, self.pulls.isLoading else { return }
+                guard let self, showsProgress, self.pulls.isLoading else { return }
                 self.pulls = self.pulls.partial(rows: self.withoutRemoved(newest(rows)), errors: errors)
             }) { provider, repo in try provider.pullRequests(in: repo) }
             let extra = await discover(repository: { ($0.repoID, $0.repo) }) { try await $0.discoverPulls() }
@@ -872,6 +895,8 @@ public final class DevelopmentModel: ObservableObject {
                 || (commit.author ?? "").lowercased().contains(needle)
                 || commit.sha.hasPrefix(needle))
         }
+        if pullsOnlyMine { rows = rows.filter { isMine($0) } }
+        if pullsOnlyOthers { rows = rows.filter { isOthers($0) } }
         if showsLinkedItem, let commit = linkedCommit, !rows.contains(where: { $0.id == commit.id }) { rows.insert(commit, at: 0) }
         return rows
     }
@@ -1047,6 +1072,17 @@ public final class DevelopmentModel: ObservableObject {
 
     /// How many of the open pull requests someone else opened, on the chosen host.
     public var othersPullCount: Int { hostScopedPulls.filter(isOthers).count }
+
+    /// How many of the commits read the signed-in person made, on the chosen host.
+    public var mineCommitCount: Int { hostScopedCommits.filter { isMine($0) }.count }
+
+    /// How many of the commits read someone else made, on the chosen host.
+    public var othersCommitCount: Int { hostScopedCommits.filter { isOthers($0) }.count }
+
+    var hostScopedCommits: [DevCommit] {
+        let hosts = repoHosts
+        return commits.value.filter { matchesHost($0.repoID, in: hosts) }
+    }
 
     var hostScopedPulls: [DevPullRequest] {
         let hosts = repoHosts

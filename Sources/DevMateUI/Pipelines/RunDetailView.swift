@@ -128,7 +128,11 @@ struct RunOutlineList: View {
                 }
             }
         }
-        .listStyle(.sidebar)
+        // The content background, not a second sidebar: beside the run list's
+        // sidebar material it reads as its own column, as Xcode's and Mail's do.
+        .listStyle(.inset)
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: .controlBackgroundColor))
         .onKeyPress(.leftArrow) { model.collapse(); return .handled }
         .onKeyPress(.rightArrow) { model.expand(); return .handled }
         .overlay { overlay }
