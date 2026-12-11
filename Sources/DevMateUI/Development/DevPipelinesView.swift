@@ -74,7 +74,7 @@ struct DevPipelinesView: View {
                     if filter != .approval || count > 0 || model.runFilter == filter {
                         DevFilterChip(title: filter.rawValue, count: count, tint: filter.tint,
                                       isOn: model.runFilter == filter) { model.toggleRunFilter(filter) }
-                            .help(filter == .approval ? "Runs waiting for an approval" : "Only \(filter.rawValue.lowercased()) runs")
+                            .help(filter == .approval ? "Runs waiting for an approval or a manual validation" : "Only \(filter.rawValue.lowercased()) runs")
                     }
                 }
             }

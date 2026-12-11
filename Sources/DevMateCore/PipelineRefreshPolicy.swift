@@ -19,6 +19,8 @@ public struct PipelineRefreshPolicy: Sendable {
     public static let discoveryCadence: TimeInterval = 900
     /// How far back a finished run is kept.
     public static let window: TimeInterval = 7 * 24 * 3600
+    /// How long an active run may go unlisted before it is dropped.
+    public static let staleActiveAge: TimeInterval = 24 * 3600
 
     public init() {}
 
@@ -51,7 +53,13 @@ public struct PipelineRefreshPolicy: Sendable {
         func newer(_ lhs: DevPipelineRun, _ rhs: DevPipelineRun) -> Bool {
             sortDate(lhs) == sortDate(rhs) ? lhs.id < rhs.id : sortDate(lhs) > sortDate(rhs)
         }
-        let kept = byID.values.filter { !$0.isFinished || sortDate($0) >= cutoff }.sorted(by: newer)
+        let fresh = Set(updates.map(\.id))
+        let staleActive = now.addingTimeInterval(-staleActiveAge)
+        // An active run the host no longer lists and that began long ago has
+        // ended without our seeing it; keeping it would show it running forever.
+        let kept = byID.values.filter {
+            $0.isFinished ? sortDate($0) >= cutoff : (fresh.contains($0.id) || sortDate($0) >= staleActive)
+        }.sorted(by: newer)
         let active = Array(kept.filter { !$0.isFinished }.prefix(limit))
         return (active + kept.filter(\.isFinished).prefix(max(0, limit - active.count))).sorted(by: newer)
     }

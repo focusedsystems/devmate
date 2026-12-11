@@ -707,10 +707,18 @@ public final class DevelopmentModel: ObservableObject {
     /// How many runs are held on an approval, on the chosen host and repository.
     public var approvalRunCount: Int { scopedRuns.filter(isAwaitingApproval).count }
 
+    /// Runs still going: the listed ones, and an opened link's run the list
+    /// does not hold, so its approval counts as soon as it shows.
+    var activeRuns: [DevPipelineRun] {
+        var active = runs.value.filter { !$0.isFinished }
+        if let run = linkedRun, !run.isFinished, !active.contains(where: { $0.id == run.id }) { active.append(run) }
+        return active
+    }
+
     /// Asks each host which of the active runs wait on an approval. A host
     /// that fails keeps what it said last time, so one blip does not clear a badge.
     func refreshApprovals() async {
-        let active = runs.value.filter { !$0.isFinished }
+        let active = activeRuns
         var next = pendingApprovals.filter { id, _ in active.contains { $0.id == id } }
         let byRepo = Dictionary(grouping: active, by: \.repoID)
         for (repoID, group) in byRepo {
@@ -919,7 +927,9 @@ public final class DevelopmentModel: ObservableObject {
     /// the state pills' counts stay put while one is picked.
     var scopedRuns: [DevPipelineRun] {
         let hosts = repoHosts
-        return runs.value.filter { matchesHost($0.repoID, in: hosts) && matchesRepo($0.repoID) }
+        let listed = runs.value
+        let extra = activeRuns.filter { run in !listed.contains { $0.id == run.id } }
+        return (listed + extra).filter { matchesHost($0.repoID, in: hosts) && matchesRepo($0.repoID) }
     }
 
     /// Whether a run's own words match what was typed.
@@ -971,7 +981,11 @@ public final class DevelopmentModel: ObservableObject {
 
     /// Rows on one host, before any other filter, for its chip's count.
     func pullCount(host: RepoProviderKind) -> Int { count(pulls.value.map(\.repoID), on: host) }
-    func runCount(host: RepoProviderKind) -> Int { count(runs.value.map(\.repoID), on: host) }
+    func runCount(host: RepoProviderKind) -> Int {
+        let listed = runs.value
+        let extra = activeRuns.filter { run in !listed.contains { $0.id == run.id } }
+        return count((listed + extra).map(\.repoID), on: host)
+    }
     func commitCount(host: RepoProviderKind) -> Int { count(commits.value.map(\.repoID), on: host) }
 
     func count(_ repoIDs: [String], on host: RepoProviderKind) -> Int {
@@ -1239,7 +1253,10 @@ public final class DevelopmentModel: ObservableObject {
         switch item {
         case .pull(let pull): selectedPull = pull.id
         case .commit(let commit): selectedCommit = commit.id
-        case .run(let run): selectedRun = run.id
+        case .run(let run):
+            registerStandIns([(run.repoID, run.repo)], host: linkHost ?? host(ofRepo: run.repoID))
+            selectedRun = run.id
+            Task { await refreshApprovals() }
         }
     }
 

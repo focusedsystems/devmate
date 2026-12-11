@@ -147,7 +147,7 @@ final class DevelopmentGapsTests: XCTestCase {
         XCTAssertTrue(policy.needsDiscovery(now: now.addingTimeInterval(900)))
     }
 
-    func testMergeKeepsUnqueriedRowsAndDropsOldFinishedOnes() {
+    func testMergeDropsOldFinishedRowsAndOldUnlistedActiveOnes() {
         let now = Date(timeIntervalSince1970: 10_000_000)
         let old = run(1, started: now.timeIntervalSince1970 - 8 * 86_400)
         let oldButActive = run(2, state: .running, finished: false, started: now.timeIntervalSince1970 - 8 * 86_400)
@@ -156,8 +156,17 @@ final class DevelopmentGapsTests: XCTestCase {
         updated.title = "Updated"
         let fresh = run(4, started: now.timeIntervalSince1970 - 10)
         let merged = PipelineRefreshPolicy.merge([old, oldButActive, kept], updates: [updated, fresh], now: now)
-        XCTAssertEqual(merged.map(\.runID), [4, 3, 2])
+        XCTAssertEqual(merged.map(\.runID), [4, 3])
         XCTAssertEqual(merged.first { $0.runID == 3 }?.title, "Updated")
+    }
+
+    func testMergeDropsAnActiveRunTheHostStoppedListingOnceItIsOld() {
+        let now = Date(timeIntervalSince1970: 10_000_000)
+        let stale = run(1, state: .running, finished: false, started: now.timeIntervalSince1970 - 3 * 86_400)
+        let recent = run(2, state: .running, finished: false, started: now.timeIntervalSince1970 - 600)
+        let listed = run(3, state: .running, finished: false, started: now.timeIntervalSince1970 - 3 * 86_400)
+        let merged = PipelineRefreshPolicy.merge([stale, recent, listed], updates: [listed], now: now)
+        XCTAssertEqual(Set(merged.map(\.runID)), [2, 3])
     }
 
     func testMergeBoundsTheListButKeepsActiveRuns() {

@@ -12,7 +12,7 @@ public enum DevLightboxItem: Hashable, Sendable {
 
 /// A state pill over the Pipelines list.
 public enum DevRunFilter: String, CaseIterable, Hashable, Sendable {
-    case approval = "Approval"
+    case approval = "Waiting"
     case running = "Running"
     case failed = "Failed"
     case succeeded = "Succeeded"

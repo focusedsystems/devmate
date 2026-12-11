@@ -699,11 +699,18 @@ public extension DevelopmentProvider {
     func discoverCommits(since date: Date?) async throws -> [DevCommit]? { nil }
 
     func pendingApprovals(for runs: [DevPipelineRun], in repo: DevRepo) async throws -> [Int: [RunApproval]] {
-        var found: [Int: [RunApproval]] = [:]
-        for run in runs where !run.isFinished {
-            guard let detail = runDetail(for: run, in: repo) else { continue }
-            if let approvals = try? await detail.approvals(), !approvals.isEmpty { found[run.runID] = approvals }
+        let active = runs.filter { !$0.isFinished }
+        return await withTaskGroup(of: (Int, [RunApproval])?.self) { group in
+            for run in active {
+                guard let detail = runDetail(for: run, in: repo) else { continue }
+                group.addTask {
+                    guard let approvals = try? await detail.approvals(), !approvals.isEmpty else { return nil }
+                    return (run.runID, approvals)
+                }
+            }
+            var found: [Int: [RunApproval]] = [:]
+            for await item in group { if let item { found[item.0] = item.1 } }
+            return found
         }
-        return found
     }
 }
