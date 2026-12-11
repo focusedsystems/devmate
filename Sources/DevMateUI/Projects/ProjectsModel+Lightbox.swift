@@ -7,9 +7,18 @@ import Foundation
 extension ProjectsModel {
     public var isLightboxOpen: Bool { lightbox != nil }
 
-    /// Opens `id` in the lightbox, or adds it to the trail when the lightbox
-    /// is already up. An app can route a link to an item here.
+    /// Opens `id` the way a link or a reference to it opens: in the
+    /// Projects view, selected in its list, when the app has said how to show
+    /// that view (`onShowProjects`); in the lightbox otherwise. An app can
+    /// route a link to an item here.
     public func openLightbox(_ id: WorkItem.ID) {
+        if onShowProjects != nil { reveal(id) } else { presentLightbox(id) }
+    }
+
+    /// Opens `id` in the lightbox, or adds it to the trail when the lightbox
+    /// is already up. Only an explicit request for the lightbox comes here:
+    /// Return or a double-click on a row, or a link inside the lightbox.
+    public func presentLightbox(_ id: WorkItem.ID) {
         if lightbox == nil { lightbox = LightboxHistory(id) } else { lightbox?.push(id) }
         loadLightboxItem(id)
     }
@@ -38,8 +47,14 @@ extension ProjectsModel {
     }
 
     /// Closes the lightbox and selects the item in the list, switching to a
-    /// list that holds it when the open one does not.
+    /// list that holds it when the open one does not, and asks the app to
+    /// show the Projects view.
     public func showInList(_ id: WorkItem.ID) {
+        selectInList(id)
+        onShowProjects?()
+    }
+
+    func selectInList(_ id: WorkItem.ID) {
         closeLightbox()
         if let full = lightboxItems[id] { include(full) }
         if mode == .board || !visible.contains(where: { $0.id == id }) {
@@ -112,13 +127,8 @@ extension ProjectsModel {
     /// A link clicked inside the lightbox: one of the provider's items joins
     /// the trail, and any other web address opens in the browser.
     func lightboxOpen(_ url: URL) -> Bool {
-        if let reference = provider.itemReference(for: url) {
-            openLightbox(reference.id)
-            return true
-        }
-        let address = url.absoluteString
-        if let known = (items + queryItems).first(where: { !$0.url.isEmpty && $0.url == address }) {
-            openLightbox(known.id)
+        if let id = itemID(for: url) {
+            presentLightbox(id)
             return true
         }
         if onOpenForeign?(url) == true { return true }

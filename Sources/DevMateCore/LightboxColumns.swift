@@ -8,8 +8,10 @@ import Foundation
 /// the reading column up to a comfortable line length, keeps the fields
 /// column directly beside it, and once there is room for two readable columns
 /// moves the discussion (comments) into a column of its own. Width left over
-/// after every column reaches its maximum becomes an even margin on both
-/// sides, so the columns stay together rather than drifting apart.
+/// after every column reaches its maximum stays with the reading column,
+/// whose text keeps to `readingMax` from the leading edge, so the fields sit
+/// at the trailing edge like an inspector and no empty gutter opens on
+/// either side.
 public struct LightboxColumns: Equatable, Sendable {
     public enum Arrangement: Equatable, Sendable {
         /// One scrolling column: reading, discussion, then fields.
@@ -21,13 +23,23 @@ public struct LightboxColumns: Equatable, Sendable {
     }
 
     public var arrangement: Arrangement
+    /// The reading column's width, spare width included.
     public var readingWidth: Double
     /// Zero unless the discussion has its own column.
     public var discussionWidth: Double
     /// Zero when stacked.
     public var sideWidth: Double
-    /// Left over on each side once every column is at its maximum.
+    /// Kept for callers that read it; columns now fill the width, so zero.
     public var margin: Double
+
+    /// How wide the reading column's text runs: never past `readingMax`.
+    public var readingTextWidth: Double { min(readingWidth, Self.readingMax) }
+
+    /// The widest the columns are worth together, every one at its maximum:
+    /// what a panel sized to its content needs.
+    public static func naturalWidth(hasDiscussion: Bool) -> Double {
+        hasDiscussion ? readingMax + discussionMax + sideMax + 2 * divider : readingMax + divider + sideMax
+    }
 
     // Prose reads best between roughly 60 and 110 characters a line; at the
     // body size that is about 520 to 960 pt.
@@ -81,22 +93,19 @@ public struct LightboxColumns: Equatable, Sendable {
             let leftover = max(available - reading - discussion, 0)
             return LightboxColumns(
                 arrangement: .readingDiscussionAndSide,
-                readingWidth: reading,
+                readingWidth: reading + leftover,
                 discussionWidth: discussion,
                 sideWidth: side,
-                margin: (leftover / 2).rounded(.down)
+                margin: 0
             )
         }
 
-        let available = width - side - divider
-        let reading = min(available, readingMax)
-        let leftover = max(available - reading, 0)
         return LightboxColumns(
             arrangement: .readingAndSide,
-            readingWidth: reading,
+            readingWidth: width - side - divider,
             discussionWidth: 0,
             sideWidth: side,
-            margin: (leftover / 2).rounded(.down)
+            margin: 0
         )
     }
 

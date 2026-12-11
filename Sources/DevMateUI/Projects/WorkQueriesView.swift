@@ -80,7 +80,7 @@ struct WorkQueriesView: View {
             .onKeyPress(.downArrow) { moveSelection(by: 1, proxy: proxy); return .handled }
             .onKeyPress(.return) {
                 guard let id = model.selectedItemID else { return .ignored }
-                model.openLightbox(id)
+                model.presentLightbox(id)
                 return .handled
             }
             .onCopyCommand {
@@ -369,7 +369,7 @@ struct WorkQueryRowView: View {
             gap
             HStack(spacing: 10) {
                 Button {
-                    model.openLightbox(item.id)
+                    model.presentLightbox(item.id)
                 } label: {
                     Label("Open", systemImage: "arrow.up.left.and.arrow.down.right")
                 }
@@ -390,13 +390,13 @@ struct WorkQueryRowView: View {
         .padding(.vertical, 5)
         .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { model.openLightbox(item.id) }
+        .onTapGesture(count: 2) { model.presentLightbox(item.id) }
         .simultaneousGesture(TapGesture().onEnded { model.selectedItemID = item.id })
         .contextMenu { WorkItemMenuItems(model: model, item: item) }
         .draggable(WorkCardDrag(boardKey: "table", cardID: item.id, columnKey: nil, title: item.title, url: item.url))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
-        .accessibilityAction(named: "Open") { model.openLightbox(item.id) }
+        .accessibilityAction(named: "Open") { model.presentLightbox(item.id) }
     }
 
     /// Matches the header's resize handle, so rows line up with the header.

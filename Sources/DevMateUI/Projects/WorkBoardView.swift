@@ -216,7 +216,7 @@ private struct ItemCard: View {
         .modifier(CardChrome(isSelected: isSelected, didFail: didFail))
         .opacity(isPending ? 0.65 : (item.isOpen ? 1 : 0.55))
         .onTapGesture { model.selectedItemID = item.id }
-        .simultaneousGesture(TapGesture(count: 2).onEnded { model.openLightbox(item.id) })
+        .simultaneousGesture(TapGesture(count: 2).onEnded { model.presentLightbox(item.id) })
         .contextMenu {
             MoveToMenu(targets: targets, move: move)
             WorkItemMenuItems(model: model, item: item)
