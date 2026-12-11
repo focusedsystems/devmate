@@ -121,6 +121,11 @@ public final class ProjectsModel: ObservableObject {
     /// Takes a link to something that is not a work item, such as a pull
     /// request or a run, and answers whether it opened it.
     public var onOpenForeign: ((URL) -> Bool)?
+    /// Shows the app's Projects view, such as by switching to its Projects
+    /// tab through the app's own navigation, so Back returns to where the
+    /// person was. With it set, a link or reference to an item opens there,
+    /// selected in the list; without it, in the lightbox.
+    public var onShowProjects: (@MainActor () -> Void)?
 
     /// True while the app is signing in, so an item opened before it lands
     /// loads once it does.
@@ -275,6 +280,13 @@ public final class ProjectsModel: ObservableObject {
             defaults.set(stored, forKey: key("queries.widths"))
         }
     }
+
+    /// The items the detail beside the list has shown by way of links and
+    /// parents, for its Back and Forward.
+    @Published public internal(set) var selectionTrail: LightboxHistory<WorkItem.ID>?
+    /// An item being read so it can be selected, because no loaded list held it.
+    @Published public internal(set) var revealing: WorkItem.ID?
+    @Published public internal(set) var revealError: String?
 
     /// What the lightbox shows and how it got there; nil while it is closed.
     @Published public internal(set) var lightbox: LightboxHistory<WorkItem.ID>?

@@ -6,6 +6,13 @@ import SwiftUI
 // an item's detail. Every part shows only when the provider offers it.
 
 extension WorkItemParts {
+    /// A parent or related item: in the lightbox it joins the trail; beside
+    /// the list it is selected in place, and the detail's Back returns.
+    func openRelated(container: String, number: Int) {
+        let id = WorkItemReference(container: container, number: number).id
+        if inLightbox { model.presentLightbox(id) } else { model.navigate(to: id) }
+    }
+
     // MARK: Breadcrumb
 
     /// The parent chain above the title, one button per level.
@@ -16,7 +23,7 @@ extension WorkItemParts {
             HStack(spacing: 4) {
                 ForEach(parents) { parent in
                     Button {
-                        model.openLightbox(container: parent.container, number: parent.number)
+                        openRelated(container: parent.container, number: parent.number)
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.left")
@@ -45,7 +52,7 @@ extension WorkItemParts {
                         Text(kind.title).devFont(.caption, weight: .semibold).foregroundStyle(.secondary)
                         ForEach(group) { relation in
                             Button {
-                                model.openLightbox(container: relation.container, number: relation.number)
+                                openRelated(container: relation.container, number: relation.number)
                             } label: {
                                 HStack(spacing: 6) {
                                     if let itemKind = relation.itemKind { WorkKindBadge(kind: itemKind) }

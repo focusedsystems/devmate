@@ -79,6 +79,18 @@ let model = ProjectsModel(
 model.onOpenLane = { request in /* paste request.prompt into a lane */ }
 ```
 
+A link or reference to a work item opens in the Projects view, selected in the
+list with its detail beside it. The app says how to show that view, through its
+own navigation so Back returns to where the person was:
+
+```swift
+model.onShowProjects = { appState.selectedTab = .projects }
+```
+
+`reveal(url:)`, `reveal(reference:)` and `reveal(_:)` open an item that way;
+`openLightbox(_:)` does too once `onShowProjects` is set. Without it, an item
+opens in the lightbox, for an app with no Projects view.
+
 The table's columns can be shown or hidden by right-clicking its header, and
 the choice is saved per app. Attachments show in the detail pane and the
 lightbox, and download through the provider's `authorize(_:)`, so a file kept

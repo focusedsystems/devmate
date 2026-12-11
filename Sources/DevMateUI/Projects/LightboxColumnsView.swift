@@ -4,8 +4,9 @@ import SwiftUI
 /// Lays a lightbox detail view out across the width it has, following
 /// `LightboxColumns`: stacked when narrow, reading beside fields at a laptop
 /// size, and reading, discussion and fields as three independently scrolling
-/// columns on a large display. The fields column always sits directly beside
-/// the content; spare width becomes an even margin around the whole group.
+/// columns on a large display. The columns fill the width: the reading text
+/// keeps a readable measure from the leading edge and the fields column sits
+/// at the trailing edge, so no empty gutter opens on either side.
 struct LightboxColumnsView<Reading: View, Discussion: View, Composer: View, Side: View>: View {
     /// False when the view has no discussion worth its own column.
     var hasDiscussion: Bool = true
@@ -52,6 +53,7 @@ struct LightboxColumnsView<Reading: View, Discussion: View, Composer: View, Side
                         sectionDivider
                         composer()
                     }
+                    .frame(maxWidth: Self.measure, alignment: .leading)
                     .modifier(ColumnPadding())
                 }
                 .frame(width: plan.readingWidth)
@@ -61,12 +63,12 @@ struct LightboxColumnsView<Reading: View, Discussion: View, Composer: View, Side
                 sideColumn
                     .frame(width: plan.sideWidth)
             }
-            .padding(.horizontal, plan.margin)
 
         case .readingDiscussionAndSide:
             HStack(alignment: .top, spacing: 0) {
                 ScrollView {
                     readingColumn
+                        .frame(maxWidth: Self.measure, alignment: .leading)
                         .modifier(ColumnPadding())
                 }
                 .frame(width: plan.readingWidth)
@@ -92,9 +94,11 @@ struct LightboxColumnsView<Reading: View, Discussion: View, Composer: View, Side
                 sideColumn
                     .frame(width: plan.sideWidth)
             }
-            .padding(.horizontal, plan.margin)
         }
     }
+
+    /// The reading text's widest line, less the column's own padding.
+    private static var measure: CGFloat { LightboxColumns.readingMax - 40 }
 
     private var readingColumn: some View {
         reading()

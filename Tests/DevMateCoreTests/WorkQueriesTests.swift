@@ -162,12 +162,26 @@ final class WorkQueriesTests: XCTestCase {
         XCTAssertEqual(LightboxColumns.plan(width: 600).arrangement, .stacked)
         let laptop = LightboxColumns.plan(width: 1100)
         XCTAssertEqual(laptop.arrangement, .readingAndSide)
-        XCTAssertEqual(laptop.contentWidth + 2 * laptop.margin, 1100, accuracy: 1)
+        XCTAssertEqual(laptop.contentWidth, 1100, accuracy: 1)
         let wide = LightboxColumns.plan(width: 2300)
         XCTAssertEqual(wide.arrangement, .readingDiscussionAndSide)
-        XCTAssertLessThanOrEqual(wide.readingWidth, LightboxColumns.readingMax)
+        XCTAssertLessThanOrEqual(wide.readingTextWidth, LightboxColumns.readingMax)
         XCTAssertLessThanOrEqual(wide.discussionWidth, LightboxColumns.discussionMax)
         XCTAssertEqual(LightboxColumns.plan(width: 2300, hasDiscussion: false).arrangement, .readingAndSide)
         XCTAssertEqual(LightboxColumns.plan(width: .nan).arrangement, .stacked)
+    }
+
+    func testLightboxColumnsLeaveNoGutters() {
+        for width in [900.0, 1400, 2070, 2600] {
+            for hasDiscussion in [true, false] {
+                let plan = LightboxColumns.plan(width: width, hasDiscussion: hasDiscussion)
+                XCTAssertEqual(plan.margin, 0, "no empty margin on either side at \(width)")
+                XCTAssertEqual(plan.contentWidth, width, accuracy: 1, "the columns fill \(width)")
+                XCTAssertLessThanOrEqual(plan.readingTextWidth, LightboxColumns.readingMax)
+            }
+        }
+        XCTAssertEqual(LightboxColumns.naturalWidth(hasDiscussion: false),
+                       LightboxColumns.readingMax + LightboxColumns.divider + LightboxColumns.sideMax)
+        XCTAssertGreaterThan(LightboxColumns.naturalWidth(hasDiscussion: true), LightboxColumns.naturalWidth(hasDiscussion: false))
     }
 }

@@ -3,14 +3,27 @@ import SwiftUI
 
 /// One item in full: its body as Markdown, comments, tags, people, plan and
 /// linked pull requests, with every change its provider declares. This is
-/// the narrow pane beside the list; `WorkItemLightboxDetail` is the wide one.
+/// the pane beside the list. Once it is wide enough it lays the item out as
+/// the lightbox does: the body, then the comments when there is room for
+/// them, then the fields, so the Projects view reads as list | item | details.
 struct WorkItemDetailView: View {
     @ObservedObject var model: ProjectsModel
 
     private var words: ProjectsVocabulary { model.vocabulary }
 
     var body: some View {
-        if let item = model.selectedFullItem {
+        content
+            // A link to another of the provider's items selects it in place;
+            // one the app knows goes there; anything else to the browser.
+            .environment(\.openURL, OpenURLAction { url in
+                if model.openFromDetail(url) { return .handled }
+                return ["http", "https"].contains(url.scheme?.lowercased() ?? "") ? .systemAction(url) : .discarded
+            })
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let item = model.selectedFullItem, model.revealing == nil {
             let parts = WorkItemParts(model: model, item: item, links: model.links,
                                       isFull: model.detail?.id == item.id, isLoading: model.isLoadingDetail,
                                       error: model.detailError, relations: model.relations,
@@ -18,33 +31,83 @@ struct WorkItemDetailView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header(item, parts: parts)
                 Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        parts.metadataGrid
-                        parts.errorLine
-                        Divider()
-                        parts.breadcrumb
-                        if !parts.isFull && parts.isLoading {
-                            ProgressView("Reading the \(words.itemNoun.lowercased())…").frame(maxWidth: .infinity)
-                        } else if model.editingAllFields {
-                            EditAllFieldsView(model: model, item: item)
-                        } else {
-                            WorkMarkdown(content: item.body ?? "", provider: model.provider)
-                            parts.descriptionImages
-                            parts.developmentSection
-                            parts.relationsSection
-                            parts.attachmentsSection
-                            parts.comments
-                            if model.features.contains(.comment) { CommentComposer(model: model, item: item) }
-                        }
+                GeometryReader { geo in
+                    if geo.size.width >= LightboxColumns.sideBySideWidth {
+                        columns(item, parts: parts)
+                    } else {
+                        stacked(item, parts: parts)
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            }
+        } else if let id = model.revealing {
+            if let error = model.revealError {
+                ContentUnavailableView {
+                    Label("Couldn't Open \(model.lightboxTitle(id))", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") { model.retryReveal() }
+                }
+            } else {
+                ProgressView("Reading \(model.lightboxTitle(id))…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
             ContentUnavailableView("No \(words.itemNoun) Selected", systemImage: "list.bullet.rectangle",
                                    description: Text("Choose one in the list."))
+        }
+    }
+
+    /// Body, comments and fields side by side, as `LightboxColumns` plans them.
+    private func columns(_ item: WorkItem, parts: WorkItemParts) -> some View {
+        LightboxColumnsView(hasDiscussion: !(item.comments ?? []).isEmpty) {
+            VStack(alignment: .leading, spacing: 16) {
+                parts.errorLine
+                parts.breadcrumb
+                reading(item, parts: parts)
+            }
+        } discussion: {
+            VStack(alignment: .leading, spacing: 12) { parts.comments }
+        } composer: {
+            if model.features.contains(.comment) && parts.isFull && !model.editingAllFields {
+                CommentComposer(model: model, item: item)
+            }
+        } side: {
+            parts.metadataStacked
+        }
+    }
+
+    /// One scrolling column, for a pane too narrow to put the fields beside the body.
+    private func stacked(_ item: WorkItem, parts: WorkItemParts) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                parts.metadataGrid
+                parts.errorLine
+                Divider()
+                parts.breadcrumb
+                reading(item, parts: parts)
+                if !model.editingAllFields && (parts.isFull || !parts.isLoading) {
+                    parts.comments
+                    if model.features.contains(.comment) { CommentComposer(model: model, item: item) }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func reading(_ item: WorkItem, parts: WorkItemParts) -> some View {
+        if !parts.isFull && parts.isLoading {
+            ProgressView("Reading the \(words.itemNoun.lowercased())…").frame(maxWidth: .infinity)
+        } else if model.editingAllFields {
+            EditAllFieldsView(model: model, item: item)
+        } else {
+            WorkMarkdown(content: item.body ?? "", provider: model.provider)
+            parts.descriptionImages
+            parts.developmentSection
+            parts.relationsSection
+            parts.attachmentsSection
         }
     }
 
@@ -59,13 +122,25 @@ struct WorkItemDetailView: View {
             }
             Text(parts.subtitle).devFont(.caption).foregroundStyle(.secondary)
             HStack(spacing: 8) {
+                if model.selectionTrail != nil {
+                    ControlGroup {
+                        Button { model.detailBack() } label: { Label("Back", systemImage: "chevron.left") }
+                            .disabled(!model.canGoBackInDetail)
+                            .help("The \(words.itemNoun.lowercased()) shown before this one")
+                        Button { model.detailForward() } label: { Label("Forward", systemImage: "chevron.right") }
+                            .disabled(!model.canGoForwardInDetail)
+                            .help("The \(words.itemNoun.lowercased()) shown after this one")
+                    }
+                    .labelStyle(.iconOnly)
+                    .fixedSize()
+                }
                 parts.laneButton
                 parts.editButton
                 parts.closeControl
                 Spacer(minLength: 0)
                 DevAgentButton(context: model.agentContext(item), send: model.onSendToAgent)
                 Button {
-                    model.openLightbox(item.id)
+                    model.presentLightbox(item.id)
                 } label: {
                     Label("Open in Lightbox", systemImage: "arrow.up.left.and.arrow.down.right")
                 }
@@ -106,6 +181,8 @@ struct WorkItemParts {
     let error: String?
     var relations: [WorkRelation] = []
     var attachments: [WorkAttachment] = []
+    /// True for the lightbox's copy, where a related item joins its trail.
+    var inLightbox = false
 
     private var words: ProjectsVocabulary { model.vocabulary }
     var features: ProjectFeatures { model.features }

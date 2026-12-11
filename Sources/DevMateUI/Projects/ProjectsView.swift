@@ -116,7 +116,7 @@ public struct ProjectsView: View {
             MoveFailureBanner(model: model)
             if model.mode == .mine { ProjectsMineStrip(model: model, header: mineHeader) }
             DirectHitBanner(model: model)
-            DetailSplitView(fraction: $model.detailFraction, showsDetail: model.selectedItem != nil,
+            DetailSplitView(fraction: $model.detailFraction, showsDetail: model.selectedItem != nil || model.revealing != nil,
                             minLeading: 360, minTrailing: 400, leadingIsSidebar: false) {
                 Group {
                     switch model.mode {
@@ -589,7 +589,7 @@ struct WorkItemTable: View {
                 WorkItemMenuItems(model: model, item: item)
             }
         } primaryAction: { ids in
-            if let item = rows.first(where: { ids.contains($0.id) }) { model.openLightbox(item.id) }
+            if let item = rows.first(where: { ids.contains($0.id) }) { model.presentLightbox(item.id) }
         }
         .onCopyCommand {
             guard let item = model.selectedItem else { return [] }

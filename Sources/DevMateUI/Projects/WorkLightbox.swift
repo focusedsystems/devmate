@@ -2,8 +2,9 @@ import AppKit
 import DevMateCore
 import SwiftUI
 
-/// Puts the work-item lightbox over the Projects view: a panel 90% of its
-/// width and height, centred over a dimmed backdrop, with Back, Forward, a
+/// Puts the work-item lightbox over the Projects view: a panel up to 90% of
+/// its width and height, as wide as the item's columns need, centred over a
+/// dimmed backdrop, with Back, Forward, a
 /// trail of every item it has shown and "Open in Projects". Return or a
 /// double-click on a row opens it.
 struct WorkLightboxHost: ViewModifier {
@@ -44,9 +45,17 @@ private struct WorkLightboxOverlay: View {
                     .onTapGesture { model.closeLightbox() }
                     .accessibilityHidden(true)
                 panel
-                    .frame(width: geo.size.width * 0.9, height: geo.size.height * 0.9)
+                    .frame(width: panelWidth(in: geo.size.width), height: geo.size.height * 0.9)
             }
         }
+    }
+
+    /// As wide as the item's columns are worth, up to 90% of the window, so
+    /// a large display leaves the view behind showing rather than gutters
+    /// inside the panel.
+    private func panelWidth(in width: CGFloat) -> CGFloat {
+        let hasDiscussion = !(model.lightboxItem(current)?.comments ?? []).isEmpty
+        return min(width * 0.9, LightboxColumns.naturalWidth(hasDiscussion: hasDiscussion))
     }
 
     private var panel: some View {
@@ -185,7 +194,7 @@ struct WorkItemLightboxDetail: View {
             let parts = WorkItemParts(model: model, item: item, links: model.lightboxLinks[id] ?? [],
                                       isFull: model.isLightboxFull(id), isLoading: model.lightboxLoading.contains(id),
                                       error: model.lightboxErrors[id], relations: model.lightboxRelations[id] ?? [],
-                                      attachments: model.lightboxAttachments[id] ?? [])
+                                      attachments: model.lightboxAttachments[id] ?? [], inLightbox: true)
             VStack(spacing: 0) {
                 header(item, parts: parts)
                 Divider()
