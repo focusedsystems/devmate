@@ -216,6 +216,21 @@ final class DevelopmentGapsModelTests: XCTestCase {
         XCTAssertFalse(development.isAwaitingApproval(provider.runList[2]))
     }
 
+    func testAnOpenedLinkRunCountsAsWaitingAndOnItsHost() async {
+        let provider = GapsProvider()
+        provider.approvals = [9: [RunApproval(id: "m1", kind: .manualValidation)]]
+        let development = model(provider)
+        var linked = run(9, state: .running, finished: false)
+        linked.repoID = "link:example/other"
+        linked.repo = "other"
+        development.show(.run(linked), for: DevItemAddress(kind: .run, remote: "example/other", item: "9"))
+        await wait { !development.pendingApprovals.isEmpty }
+        XCTAssertEqual(development.approvalRunCount, 1)
+        XCTAssertEqual(development.runCount(.approval), 1)
+        XCTAssertEqual(development.runCount(host: .github), 1)
+        XCTAssertEqual(development.host(ofRepo: "link:example/other"), .github)
+    }
+
     func testAnApprovalFlagFromTheHostCountsToo() {
         var held = run(1, state: .running, finished: false)
         held.awaitingApproval = true
