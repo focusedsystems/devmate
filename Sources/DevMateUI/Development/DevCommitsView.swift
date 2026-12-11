@@ -7,14 +7,14 @@ import SwiftUI
 /// the rest a click away, beside the selected commit's message and changes.
 struct DevCommitsView: View {
     @ObservedObject var model: DevelopmentModel
-    @AppStorage("devmate.development.commitsFraction") private var fraction = 0.42
+    @AppStorage("devmate.development.commitsDetailShare") private var fraction = 0.0
     @State private var expanded: Set<String> = []
 
     /// How many commits a repository shows before "Show all".
     static let shownPerRepo = 3
 
     var body: some View {
-        DetailSplitView(fraction: $fraction, showsDetail: model.commit != nil, minLeading: 340, minTrailing: 480) {
+        DetailSplitView(fraction: $fraction, showsDetail: true, minLeading: 340, minTrailing: 480) {
             VStack(spacing: 0) {
                 filterBar
                 Divider()
@@ -22,15 +22,23 @@ struct DevCommitsView: View {
                 list
             }
         } trailing: {
-            if let commit = model.commit { DevCommitDetailView(model: model, commit: commit).id(commit.id) }
+            if let commit = model.commit {
+                DevCommitDetailView(model: model, commit: commit).id(commit.id)
+            } else {
+                DevNothingSelected(title: "No Commit Selected", systemImage: "point.3.connected.trianglepath.dotted",
+                                   detail: "Choose a commit to see its message and changes.")
+            }
         }
     }
 
-    /// The hosts, the repository menu and when the list was read, as in Pulls
-    /// and Pipelines.
+    /// The hosts, Mine and Others, the repository menu and when the list was
+    /// read, in the order Pulls has them.
     private var filterBar: some View {
         HStack(spacing: 6) {
             DevHostChips(model: model) { model.commitCount(host: $0) }
+            DevOwnershipChips(model: model, mine: model.mineCommitCount, others: model.othersCommitCount,
+                              mineHelp: "Only commits I made",
+                              othersHelp: "Only commits someone else made")
             DevRepoFilterMenu(selection: $model.repoFilter, entries: model.repoEntries(model.commits.value.map(\.repoID)),
                               hosts: model.hosts)
             Spacer(minLength: 0)
@@ -38,6 +46,7 @@ struct DevCommitsView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .splitSidebarFit()
     }
 
     private var list: some View {
@@ -118,6 +127,10 @@ struct DevCommitsView: View {
             ProgressView("Reading commits…")
         } else if model.commits.failedEntirely {
             DevReadFailure(what: "Commits", errors: model.commits.errors) { model.load(.commits, force: true) }
+        } else if model.pullsOnlyMine || model.pullsOnlyOthers, model.viewers.isEmpty, let problem = model.viewerProblem {
+            ContentUnavailableView(model.pullsOnlyMine ? "Mine Is Unavailable" : "Others Is Unavailable",
+                                   systemImage: "person.crop.circle.badge.questionmark",
+                                   description: Text(problem))
         } else {
             ContentUnavailableView("No Commits", systemImage: "point.3.connected.trianglepath.dotted",
                                    description: Text(model.commits.value.isEmpty ? "Nothing read yet." : "Nothing matches the filters."))

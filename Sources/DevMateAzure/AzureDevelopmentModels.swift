@@ -4,6 +4,7 @@ import Foundation
 struct AzCommit: Decodable {
     struct Author: Decodable {
         var name: String?
+        var email: String?
         var date: Date?
     }
 

@@ -58,7 +58,8 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         return rows.map {
             DevCommit(repoID: repo.id, repo: repo.name, sha: $0.commitId, message: $0.comment ?? "",
                       author: $0.author?.name, date: $0.author?.date,
-                      url: cli.webURL(project: project, repo: name, suffix: "commit/\($0.commitId)"), branch: branch)
+                      url: cli.webURL(project: project, repo: name, suffix: "commit/\($0.commitId)"), branch: branch,
+                      authorLogin: $0.author?.email)
         }
     }
 
@@ -158,7 +159,8 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
                                      timeout: Self.itemTimeout)
             return .commit(DevCommit(repoID: repo.id, repo: repo.name, sha: row.commitId, message: row.comment ?? "",
                                      author: row.author?.name, date: row.author?.date,
-                                     url: cli.webURL(project: project, repo: name, suffix: "commit/\(row.commitId)")))
+                                     url: cli.webURL(project: project, repo: name, suffix: "commit/\(row.commitId)"),
+                                     authorLogin: row.author?.email))
         case .run:
             guard let id = Int(address.item) else { throw AzureCLIError("\(address.item) is not a build id.") }
             guard let project = address.remote.split(separator: "/").first.map(String.init), !project.isEmpty else {
@@ -204,7 +206,8 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         return rows.map {
             DevCommit(repoID: repo.id, repo: repo.name, sha: $0.commitId, message: $0.comment ?? "",
                       author: $0.author?.name, date: $0.author?.date,
-                      url: cli.webURL(project: project, repo: name, suffix: "commit/\($0.commitId)"), branch: branch)
+                      url: cli.webURL(project: project, repo: name, suffix: "commit/\($0.commitId)"), branch: branch,
+                      authorLogin: $0.author?.email)
         }
     }
 

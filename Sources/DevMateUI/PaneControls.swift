@@ -1,71 +1,23 @@
 import AppKit
 import SwiftUI
 
-/// Where the Development and Projects views put their own controls.
+/// Whose search field filters the Development and Projects lists. The views
+/// switch and the other controls sit in the window's toolbar at every
+/// placement, beside Back and Forward, so neither view adds a row of its own
+/// above its lists.
 public enum DevMateControlsPlacement: Sendable {
-    /// In the window's toolbar, with its search field.
+    /// The view's own search field, in the window's toolbar.
     case windowToolbar
-    /// In a header inside the view, so the view adds nothing to the window's
-    /// toolbar. For an app whose toolbar has its own search or a centred
-    /// control that must not move.
+    /// The same as `.windowToolbar`. It once put the controls in a header
+    /// row inside the view, and stays so apps that pass it keep building.
     case pane
-    /// Like `.pane`, without the search field, for an app that owns the
-    /// window's single search field and drives `model.search` (Development)
-    /// and `model.query.search` (Projects) from it. Every other control stays.
+    /// No search field of the view's own, for an app that owns the window's
+    /// single search field and drives `model.search` (Development) and
+    /// `model.query.search` (Projects) from it.
     case paneWithoutSearch
 
-    /// Whether the in-view header draws its own search field.
-    var showsPaneSearch: Bool { self == .pane }
-}
-
-/// The header that holds a view's controls when they are not in the window's
-/// toolbar. The search field is one view at every width, so resizing the
-/// window keeps the cursor in it; only the leading controls change form.
-struct PaneHeader<Leading: View, Actions: View>: View {
-    var search: Binding<String>?
-    let prompt: String
-    var onSubmit: (() -> Void)?
-    @ViewBuilder let leading: Leading
-    @ViewBuilder let actions: Actions
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                leading.layoutPriority(1)
-                Spacer(minLength: 0)
-                actions.labelStyle(.iconOnly)
-                if let search {
-                    GlassSearchField(text: search, prompt: prompt, controlSize: .regular, onSubmit: onSubmit, takesFind: true)
-                        .frame(minWidth: 110, idealWidth: 220, maxWidth: 260)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            Divider()
-        }
-    }
-}
-
-/// The Development views as a native segmented control, or a pop-up menu
-/// where the segments do not fit.
-struct PaneSegmentPicker: View {
-    @Binding var selection: DevelopmentModel.Segment
-    let segments: [DevelopmentModel.Segment]
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            picker.pickerStyle(.segmented).fixedSize()
-            picker.pickerStyle(.menu).fixedSize()
-        }
-    }
-
-    private var picker: some View {
-        Picker("Development View", selection: $selection) {
-            ForEach(segments, id: \.self) { Text($0.title).tag($0) }
-        }
-        .labelsHidden()
-        .accessibilityLabel("Development View")
-    }
+    /// Whether the view adds a search field of its own.
+    var showsOwnSearch: Bool { self != .paneWithoutSearch }
 }
 
 /// A search field that can take Command-F. It leaves the shortcut to anything

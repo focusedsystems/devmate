@@ -198,8 +198,10 @@ public final class ProjectsModel: ObservableObject {
             if let boardID, boardID != oldValue { loadBoard(boardID) }
         }
     }
+    /// The detail's share of the width once the person drags the divider;
+    /// zero until then, when the list opens at a quarter of the width.
     @Published public var detailFraction: Double {
-        didSet { defaults.set(detailFraction, forKey: key("detailFraction")) }
+        didSet { defaults.set(detailFraction, forKey: key("detailShare")) }
     }
     @Published var sort: WorkItemSort {
         didSet { defaults.set(sort.stored, forKey: key("sort")) }
@@ -323,7 +325,7 @@ public final class ProjectsModel: ObservableObject {
         grouping = IssueGrouping(rawValue: defaults.string(forKey: prefix + "grouping") ?? "") ?? .plan
         boardID = defaults.string(forKey: prefix + "board")
             ?? (defaults.object(forKey: prefix + "boardProject") as? Int).map(String.init)
-        detailFraction = defaults.object(forKey: prefix + "detailFraction") as? Double ?? 0.5
+        detailFraction = defaults.object(forKey: prefix + "detailShare") as? Double ?? 0
         sort = WorkItemSort(stored: defaults.string(forKey: prefix + "sort"))
         columnCustomization = defaults.data(forKey: prefix + "columns")
             .flatMap { try? JSONDecoder().decode(TableColumnCustomization<WorkItem>.self, from: $0) } ?? .init()

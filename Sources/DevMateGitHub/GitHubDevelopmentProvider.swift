@@ -42,7 +42,7 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         let branch = try? gh.defaultBranch(repo: name)
         return try gh.commits(repo: name).map {
             DevCommit(repoID: repo.id, repo: repo.name, sha: $0.sha, message: $0.message, author: $0.authorName ?? $0.authorLogin,
-                      date: $0.date, url: $0.url, branch: branch)
+                      date: $0.date, url: $0.url, branch: branch, authorLogin: $0.authorLogin)
         }
     }
 
@@ -79,7 +79,7 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         let branch = try? gh.defaultBranch(repo: name)
         return try gh.commits(repo: name, since: date, limit: 100).map {
             DevCommit(repoID: repo.id, repo: repo.name, sha: $0.sha, message: $0.message, author: $0.authorName ?? $0.authorLogin,
-                      date: $0.date, url: $0.url, branch: branch)
+                      date: $0.date, url: $0.url, branch: branch, authorLogin: $0.authorLogin)
         }
     }
 
@@ -238,7 +238,7 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
                 .joined(separator: "\n\n")
             let person = commit.authors?.first
             return DevCommit(repoID: repo.id, repo: repo.name, sha: commit.oid, message: message, author: person?.name ?? person?.login,
-                             date: commit.committedDate, url: url + "/commits/" + commit.oid)
+                             date: commit.committedDate, url: url + "/commits/" + commit.oid, authorLogin: person?.login)
         }
         let comments = (view.comments ?? []).map {
             DevPullComment(id: $0.id, author: $0.author?.login ?? "Unknown", body: $0.body ?? "", date: $0.createdAt,

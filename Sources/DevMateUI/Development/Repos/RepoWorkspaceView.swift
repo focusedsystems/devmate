@@ -132,7 +132,10 @@ struct ReposListView: View {
         }
         .labelsHidden()
         if segmented {
-            picker.pickerStyle(.segmented).frame(maxWidth: .infinity)
+            // Changes, History and Files each take a third of the sidebar.
+            EqualSegmentedControl(selection: Bindable(model.git).focusedPanel, options: GitPaneState.Panel.allCases,
+                                  title: \.title, accessibilityLabel: "View")
+                .frame(maxWidth: .infinity)
         } else {
             picker.pickerStyle(.menu).frame(maxWidth: .infinity)
         }

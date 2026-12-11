@@ -10,10 +10,10 @@ struct DevPullsView: View {
     @ObservedObject var model: DevelopmentModel
     /// The app's own filters, such as a host switch, leading the filter bar.
     var leadingFilters: AnyView?
-    @AppStorage("devmate.development.pullsFraction") private var fraction = 0.42
+    @AppStorage("devmate.development.pullsDetailShare") private var fraction = 0.0
 
     var body: some View {
-        DetailSplitView(fraction: $fraction, showsDetail: model.pull != nil, minLeading: 340, minTrailing: 480) {
+        DetailSplitView(fraction: $fraction, showsDetail: true, minLeading: 340, minTrailing: 480) {
             VStack(spacing: 0) {
                 DevPullsFilterBar(model: model, leading: leadingFilters)
                 Divider()
@@ -21,7 +21,12 @@ struct DevPullsView: View {
                 list
             }
         } trailing: {
-            if let pull = model.pull { DevPullDetailView(model: model, pull: pull).id(pull.id) }
+            if let pull = model.pull {
+                DevPullDetailView(model: model, pull: pull).id(pull.id)
+            } else {
+                DevNothingSelected(title: "No Pull Request Selected", systemImage: "arrow.triangle.pull",
+                                   detail: "Choose a pull request to read and review it.")
+            }
         }
         .alert(pendingTitle, isPresented: pendingPresented, presenting: model.pendingCheckout) { pending in
             Button("Check Out in a Shell Lane") { model.confirmPendingCheckout() }
@@ -165,16 +170,9 @@ struct DevPullsFilterBar: View {
         HStack(spacing: 6) {
             if let leading { leading }
             DevHostChips(model: model) { model.pullCount(host: $0) }
-            DevFilterChip(title: "Mine", count: model.viewers.isEmpty ? nil : model.minePullCount,
-                          tint: .accentColor, isOn: model.pullsOnlyMine) {
-                model.pullsOnlyMine.toggle()
-            }
-            .help("Only pull requests I opened or am asked to review")
-            DevFilterChip(title: "Others", count: model.viewers.isEmpty ? nil : model.othersPullCount,
-                          tint: .accentColor, isOn: model.pullsOnlyOthers) {
-                model.pullsOnlyOthers.toggle()
-            }
-            .help("Only pull requests someone else opened")
+            DevOwnershipChips(model: model, mine: model.minePullCount, others: model.othersPullCount,
+                              mineHelp: "Only pull requests I opened or am asked to review",
+                              othersHelp: "Only pull requests someone else opened")
             DevRepoFilterMenu(selection: $model.repoFilter, entries: model.repoEntries(model.pulls.value.map(\.repoID)),
                               hosts: model.hosts)
             sortMenu
@@ -188,6 +186,7 @@ struct DevPullsFilterBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .splitSidebarFit()
     }
 
     private var sortMenu: some View {
