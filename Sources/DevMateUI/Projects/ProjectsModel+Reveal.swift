@@ -124,9 +124,12 @@ extension ProjectsModel {
             do {
                 let full = try await provider.item(container: reference.container, number: reference.number)
                 guard revealing == id else { return }
+                // The host names the container that holds it, which a bare
+                // reference may have guessed wrong.
                 include(full)
                 revealing = nil
-                selectInList(id)
+                if full.id != id, selectionTrail?.current == id { selectionTrail?.replaceCurrent(with: full.id) }
+                selectInList(full.id)
             } catch {
                 guard revealing == id else { return }
                 revealError = error.localizedDescription

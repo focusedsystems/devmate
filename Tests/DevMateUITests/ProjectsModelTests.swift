@@ -91,8 +91,11 @@ final class FakeProvider: ProjectsProvider, @unchecked Sendable {
 
     func items(in container: String) async throws -> [WorkItem] { rows.filter { $0.container == container } }
 
+    /// Answers an item read with the container that holds it, whichever was asked.
+    var findsInAnyContainer = false
+
     func item(container: String, number: Int) async throws -> WorkItem {
-        guard var found = rows.first(where: { $0.container == container && $0.number == number }) else {
+        guard var found = rows.first(where: { (findsInAnyContainer || $0.container == container) && $0.number == number }) else {
             throw ProjectsProviderError("missing")
         }
         found.body = "Body of \(number)"

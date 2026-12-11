@@ -95,6 +95,21 @@ final class ProjectsRevealTests: XCTestCase {
         XCTAssertEqual(shown.count, 1)
     }
 
+    func testTheHostsContainerWinsOverAGuessedOne() async {
+        // Found whichever container is asked, and the host says which one
+        // holds it, as Azure DevOps does for a work item id.
+        let provider = FakeProvider()
+        provider.rows = [WorkItem(container: "beta", number: 9, title: "Found", url: "https://example.com/9")]
+        provider.findsInAnyContainer = true
+        let model = ProjectsModel(provider: provider, configuration: ProjectsConfiguration(containers: ["alpha", "beta"]),
+                                  defaults: defaults)
+        model.onShowProjects = {}
+        model.reveal(container: "alpha", number: 9)
+        await until { model.selectedItemID == "beta#9" }
+        XCTAssertEqual(model.selectedItem?.title, "Found")
+        XCTAssertNil(model.revealing)
+    }
+
     func testAnItemThatCannotBeReadSaysWhy() async {
         let (model, _) = makeModel()
         model.reveal(container: "beta", number: 404)
