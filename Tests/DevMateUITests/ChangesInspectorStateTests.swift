@@ -17,7 +17,13 @@ final class ChangesInspectorStateTests: XCTestCase {
     func testACleanCheckoutIsOneQuietState() {
         let clean = BranchChanges(scope: .allChanges, root: "/r", branch: "main", base: "origin/main", behind: 12)
         XCTAssertTrue(ChangesInspectorView.isQuiet(clean))
-        XCTAssertFalse(ChangesInspectorView.quietText(clean).contains("matches"), "a checkout behind its base does not match it")
+        XCTAssertEqual(ChangesInspectorView.quietText(clean), "This branch adds nothing to origin/main, which has 12 newer commits.")
+        var detached = clean
+        detached.branch = nil
+        detached.behind = 1
+        XCTAssertEqual(ChangesInspectorView.quietText(detached), "This checkout adds nothing to origin/main, which has 1 newer commit.")
+        detached.behind = 0
+        XCTAssertEqual(ChangesInspectorView.quietText(detached), "This checkout matches origin/main.")
         var committed = clean
         committed.commits = GitOutputParser.log("a\u{1f}a\u{1f}n\u{1f}e\u{1f}2026-01-01T00:00:00Z\u{1f}Subject\u{1e}")
         XCTAssertFalse(ChangesInspectorView.isQuiet(committed), "commits with no net change still show")

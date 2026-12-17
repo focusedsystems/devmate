@@ -138,11 +138,13 @@ public struct ChangesInspectorView: View {
 
     static func quietText(_ changes: BranchChanges) -> String {
         if changes.scope == .uncommitted { return "Everything here is committed." }
-        guard let base = changes.base else { return "This checkout has no changes." }
+        let subject = changes.branch == nil ? "This checkout" : "This branch"
+        guard let base = changes.base else { return "\(subject) has no changes." }
         if changes.behind > 0 {
-            return "Nothing here that \(base) lacks. \(base) has \(changes.behind) newer \(changes.behind == 1 ? "commit" : "commits")."
+            let newer = changes.behind == 1 ? "1 newer commit" : "\(changes.behind) newer commits"
+            return "\(subject) adds nothing to \(base), which has \(newer)."
         }
-        return "This checkout matches \(base)."
+        return "\(subject) matches \(base)."
     }
 }
 
