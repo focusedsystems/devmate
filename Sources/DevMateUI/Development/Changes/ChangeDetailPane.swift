@@ -9,11 +9,14 @@ struct ChangeDetailPane: View {
     var focus: FocusState<ChangesInspectorView.Pane?>.Binding
 
     var body: some View {
-        if let file = model.selectedFile {
-            ChangeDiffView(model: model, file: file, focus: focus)
-        } else {
-            ChangeSummaryView(changes: changes)
+        Group {
+            if let file = model.selectedFile {
+                ChangeDiffView(model: model, file: file, focus: focus)
+            } else {
+                ChangeSummaryView(changes: changes)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
@@ -25,27 +28,49 @@ struct ChangeDiffView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(file.status.letter)
-                    .font(.system(.callout, design: .monospaced).weight(.semibold))
-                    .foregroundStyle(ChangeColors.status(file.status))
-                Text(file.path).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head)
-                Spacer(minLength: 8)
-                hunkControls
+            // The whole path and the change count when they fit; narrower, the
+            // count goes, then the path shortens to the file's own name.
+            ViewThatFits(in: .horizontal) {
+                titleRow(name: file.path, showsCount: true, truncates: false)
+                titleRow(name: file.path, showsCount: false, truncates: false)
+                titleRow(name: (file.path as NSString).lastPathComponent, showsCount: false, truncates: true)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             Divider()
             body(for: model.diffPhase)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private func titleRow(name: String, showsCount: Bool, truncates: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(file.status.letter)
+                .font(.system(.callout, design: .monospaced).weight(.semibold))
+                .foregroundStyle(ChangeColors.status(file.status))
+                .help(file.status.title)
+            Text(name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                .fixedSize(horizontal: !truncates, vertical: false)
+                .help(file.path)
+            Spacer(minLength: 6)
+            if showsCount { hunkCount }
+            hunkButtons
         }
     }
 
     @ViewBuilder
-    private var hunkControls: some View {
+    private var hunkCount: some View {
         let count = model.diff.hunks.count
         if count > 0 {
             Text(model.hunkIndex < 0 ? "\(count) \(count == 1 ? "change" : "changes")" : "Change \(model.hunkIndex + 1) of \(count)")
-                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                .font(.callout.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private var hunkButtons: some View {
+        let count = model.diff.hunks.count
+        if count > 0 {
             ControlGroup {
                 Button { model.stepHunk(-1) } label: { Label("Previous Change", systemImage: "chevron.up") }
                     .keyboardShortcut(.upArrow, modifiers: [.control, .command])
@@ -58,6 +83,7 @@ struct ChangeDiffView: View {
             }
             .labelStyle(.iconOnly)
             .controlGroupStyle(.navigation)
+            .fixedSize()
         }
     }
 
@@ -192,29 +218,26 @@ struct ChangeSummaryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(headline).font(.callout.weight(.medium))
-                Spacer()
+            ViewThatFits(in: .horizontal) {
+                Text(headline(full: true))
+                Text(headline(full: false)).lineLimit(1).truncationMode(.tail)
             }
+            .font(.callout.weight(.medium))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             Divider()
-            if changes.scope == .uncommitted {
+            if changes.scope == .uncommitted || changes.commits.isEmpty {
                 ContentUnavailableView("Choose a File", systemImage: "doc.text.magnifyingglass",
-                                       description: Text("Its diff shows here."))
-            } else if changes.commits.isEmpty {
-                ContentUnavailableView("No Commits Yet", systemImage: "point.topleft.down.curvedto.point.bottomright.up",
-                                       description: Text("Choose a file to see what changed in it."))
+                                       description: Text(changes.scope == .allChanges
+                                                         ? "Nothing is committed on this branch yet. Choose a file to see its diff."
+                                                         : "Its diff shows here."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(changes.commits, id: \.sha) { commit in
-                    HStack(spacing: 8) {
-                        Text(commit.shortSha).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
-                        Text(commit.subject).lineLimit(1).truncationMode(.tail)
-                        Spacer(minLength: 6)
-                        if let date = commit.date {
-                            Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        CommitRow(commit: commit, narrow: false)
+                        CommitRow(commit: commit, narrow: true)
                     }
                 }
                 .listStyle(.inset)
@@ -223,12 +246,37 @@ struct ChangeSummaryView: View {
         }
     }
 
-    private var headline: String {
+    /// "3 commits · 12 files changed · +40 −8", or without the line counts when narrow.
+    func headline(full: Bool) -> String {
         let commits = changes.commits.count
+        let files = changes.files.count
         var parts: [String] = []
-        if changes.scope == .allChanges { parts.append("\(commits) \(commits == 1 ? "commit" : "commits")") }
-        parts.append("\(changes.files.count) \(changes.files.count == 1 ? "file" : "files") changed")
-        parts.append("+\(changes.insertions) −\(changes.deletions)")
-        return parts.joined(separator: " · ")
+        if changes.scope == .allChanges, commits > 0 { parts.append("\(commits) \(commits == 1 ? "commit" : "commits")") }
+        parts.append(full ? "\(files) \(files == 1 ? "file" : "files") changed" : "\(files) \(files == 1 ? "file" : "files")")
+        if full { parts.append("+\(changes.insertions) \u{2212}\(changes.deletions)") }
+        return parts.joined(separator: " \u{00B7} ")
+    }
+}
+
+/// A commit: its short name, subject and age. Narrow, the age is written
+/// short and the subject truncates; the subject is in the tooltip.
+struct CommitRow: View {
+    let commit: RepoCommit
+    let narrow: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(commit.shortSha).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+                .fixedSize()
+            Text(commit.subject).lineLimit(1).truncationMode(.tail)
+                .fixedSize(horizontal: !narrow, vertical: false)
+                .help(commit.subject)
+            Spacer(minLength: 6)
+            if let date = commit.date {
+                Text(date, format: .relative(presentation: .numeric, unitsStyle: narrow ? .narrow : .abbreviated))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize()
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

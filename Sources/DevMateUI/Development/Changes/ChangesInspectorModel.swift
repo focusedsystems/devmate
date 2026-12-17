@@ -37,6 +37,8 @@ public final class ChangesInspectorModel: ObservableObject {
         case ready(BranchChanges)
         case notRepository
         case failed(String)
+        /// The Mac the checkout is on did not answer.
+        case unreachable(host: String, detail: String)
     }
 
     public enum DiffPhase: Equatable {
@@ -61,8 +63,12 @@ public final class ChangesInspectorModel: ObservableObject {
     /// The hunk the navigation last moved to.
     @Published var hunkIndex = -1
 
+    /// Which Mac the checkout is on.
+    @Published public private(set) var place: ChangesPlace
+
     private var source: ChangesSource
     private var watcher: ChangesWatcher?
+    private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var diffTask: Task<Void, Never>?
     private var pending = false
@@ -73,9 +79,13 @@ public final class ChangesInspectorModel: ObservableObject {
 
     /// The fewest seconds between two reads while files keep changing.
     static let minimumInterval: TimeInterval = 1.5
+    /// How often a checkout on another Mac is read while it is on screen and
+    /// the window is in front. It has no file events to say it changed.
+    static let remotePollInterval: TimeInterval = 30
 
     public init(source: ChangesSource) {
         self.source = source
+        self.place = source.place
     }
 
     public var changes: BranchChanges? {
@@ -89,6 +99,7 @@ public final class ChangesInspectorModel: ObservableObject {
     /// Point the inspector at another checkout, such as when the lane in front changes.
     public func use(_ source: ChangesSource) {
         self.source = source
+        place = source.place
         selection = nil
         collapsed = []
         phase = .loading
@@ -106,19 +117,30 @@ public final class ChangesInspectorModel: ObservableObject {
         refresh(force: true)
     }
 
+    /// Read again after a failure, as the person asked.
+    public func retry() {
+        if case .ready = phase {} else { phase = .loading }
+        refresh(force: true)
+    }
+
     /// Stop everything. A hidden inspector does no work at all.
     public func stop() {
         running = false
         watcher?.stop()
         watcher = nil
+        pollTask?.cancel()
+        pollTask = nil
         refreshTask?.cancel()
         diffTask?.cancel()
     }
 
     /// Whether the window is in front. A window behind only notes that something changed.
     public func setActive(_ value: Bool) {
+        let cameForward = value && !active
         active = value
-        if value, dirty { refresh(force: false) }
+        // A remote checkout says nothing when it changes, so coming forward is a reason to look.
+        if value, dirty || (cameForward && place.isRemote) { refresh(force: false) }
+        restartPolling()
     }
 
     /// Something moved: a file event, or the agent finished a turn.
@@ -153,9 +175,27 @@ public final class ChangesInspectorModel: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled, let self else { return }
-                if case RepoError.notAGitRepository = error { self.phase = .notRepository } else {
-                    self.phase = .failed(error.localizedDescription)
+                switch error {
+                case RepoError.notAGitRepository: self.phase = .notRepository
+                case RemoteChangesError.unreachable(let host, let detail): self.phase = .unreachable(host: host, detail: detail)
+                default: self.phase = .failed(error.localizedDescription)
                 }
+            }
+        }
+    }
+
+    /// A remote checkout is read every ``remotePollInterval`` seconds, only
+    /// while the inspector is on screen and its window is in front.
+    private func restartPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+        guard running, active, place.isRemote else { return }
+        let interval = Self.remotePollInterval
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(interval))
+                guard !Task.isCancelled, let self else { return }
+                self.refresh(force: false)
             }
         }
     }
@@ -163,7 +203,8 @@ public final class ChangesInspectorModel: ObservableObject {
     private func restartWatching() {
         watcher?.stop()
         watcher = nil
-        guard running else { return }
+        restartPolling()
+        guard running, !place.isRemote else { return }
         let source = source
         Task { [weak self] in
             let folders = await source.watchedFolders()
