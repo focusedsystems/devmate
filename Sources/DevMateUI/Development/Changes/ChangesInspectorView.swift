@@ -11,7 +11,8 @@ public struct ChangesInspectorView: View {
 
     @FocusState private var focus: Pane?
     @StateObject private var model: ChangesInspectorModel
-    private let folder: String?
+    private let checkout: ChangesCheckout?
+    private let base: String?
     private let pullRequest: ChangesPullRequest?
     private let openPullRequest: ((ChangesPullRequest) -> Void)?
     private let refreshToken: Int
@@ -25,21 +26,28 @@ public struct ChangesInspectorView: View {
     ///   - openPullRequest: what choosing the pull request does. Nil shows it without a button.
     public init(folder: String, base: String? = nil, refreshToken: Int = 0, pullRequest: ChangesPullRequest? = nil,
                 openPullRequest: ((ChangesPullRequest) -> Void)? = nil) {
-        _model = StateObject(wrappedValue: ChangesInspectorModel(source: GitChangesSource(folder: folder, base: base)))
-        self.folder = folder
+        self.init(checkout: .thisMac(folder: folder), base: base, refreshToken: refreshToken, pullRequest: pullRequest,
+                  openPullRequest: openPullRequest)
+    }
+
+    /// A checkout on this Mac or on another one. A checkout on another Mac is
+    /// read over ssh, never from this Mac's disk, and is read again when the
+    /// window comes forward and on a slow timer while it is shown.
+    public init(checkout: ChangesCheckout, base: String? = nil, refreshToken: Int = 0, pullRequest: ChangesPullRequest? = nil,
+                openPullRequest: ((ChangesPullRequest) -> Void)? = nil) {
+        _model = StateObject(wrappedValue: ChangesInspectorModel(source: checkout.source(base: base)))
+        self.checkout = checkout
         self.base = base
         self.refreshToken = refreshToken
         self.pullRequest = pullRequest
         self.openPullRequest = openPullRequest
     }
 
-    private let base: String?
-
     /// Any source, such as a fixture drawn without a repository.
     public init(model: ChangesInspectorModel, pullRequest: ChangesPullRequest? = nil,
                 openPullRequest: ((ChangesPullRequest) -> Void)? = nil) {
         _model = StateObject(wrappedValue: model)
-        self.folder = nil
+        self.checkout = nil
         self.base = nil
         self.refreshToken = 0
         self.pullRequest = pullRequest
@@ -48,17 +56,21 @@ public struct ChangesInspectorView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            ChangesHeader(changes: model.changes, pullRequest: pullRequest, open: openPullRequest)
+            ChangesHeader(changes: model.changes, place: model.place, pullRequest: pullRequest, open: openPullRequest)
             Divider()
             content
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+        // Any width the column is given, down to a narrow one: rows truncate
+        // and controls fall back, and nothing is drawn outside the column.
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipped()
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { model.setActive(appearsActive); model.start() }
         .onDisappear { model.stop() }
         .onChange(of: appearsActive) { _, active in model.setActive(active) }
-        .onChange(of: folder) { _, new in
-            if let new { model.use(GitChangesSource(folder: new, base: base)) }
+        .onChange(of: checkout) { _, new in
+            if let new { model.use(new.source(base: base)) }
         }
         .onChange(of: refreshToken) { _, _ in model.refresh(force: true) }
     }
@@ -67,58 +79,115 @@ public struct ChangesInspectorView: View {
     private var content: some View {
         switch model.phase {
         case .loading:
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                if case .remote(let host) = model.place {
+                    Text("Reading from \(host)\u{2026}").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .notRepository:
             ContentUnavailableView("Not a Git Repository", systemImage: "folder.badge.questionmark",
                                    description: Text("This folder is not in a repository, so there are no changes to show."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
-            ContentUnavailableView("Changes Unavailable", systemImage: "exclamationmark.triangle", description: Text(message))
+            ContentUnavailableView {
+                Label("Changes Unavailable", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Try Again") { model.retry() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .unreachable(let host, let detail):
+            ContentUnavailableView {
+                Label("Can\u{2019}t Reach \(host)", systemImage: "network.slash")
+            } description: {
+                Text("It may be asleep or off the network.")
+                    + (detail.isEmpty ? Text("") : Text("\n\(detail)").font(.caption))
+            } actions: {
+                Button("Try Again") { model.retry() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let changes):
-            ResizableSplit {
-                ChangedFilesPane(model: model, changes: changes, focus: $focus)
-            } bottom: {
-                ChangeDetailPane(model: model, changes: changes, focus: $focus)
+            if Self.isQuiet(changes) {
+                // One calm state for a checkout with nothing to show, with the
+                // scope switch kept so the other scope is one click away.
+                VStack(spacing: 0) {
+                    ScopeBar(model: model, totals: nil)
+                    Divider()
+                    ContentUnavailableView(changes.scope == .allChanges ? "No Changes" : "Nothing Uncommitted",
+                                           systemImage: "checkmark.circle",
+                                           description: Text(Self.quietText(changes)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                ResizableSplit {
+                    ChangedFilesPane(model: model, changes: changes, focus: $focus)
+                } bottom: {
+                    ChangeDetailPane(model: model, changes: changes, focus: $focus)
+                }
             }
         }
     }
+
+    /// Nothing changed and, for All Changes, nothing committed on the branch either.
+    static func isQuiet(_ changes: BranchChanges) -> Bool {
+        changes.files.isEmpty && changes.omittedNewFiles == 0 && (changes.scope == .uncommitted || changes.commits.isEmpty)
+    }
+
+    static func quietText(_ changes: BranchChanges) -> String {
+        if changes.scope == .uncommitted { return "Everything here is committed." }
+        let subject = changes.branch == nil ? "This checkout" : "This branch"
+        guard let base = changes.base else { return "\(subject) has no changes." }
+        if changes.behind > 0 {
+            let newer = changes.behind == 1 ? "1 newer commit" : "\(changes.behind) newer commits"
+            return "\(subject) adds nothing to \(base), which has \(newer)."
+        }
+        return "\(subject) matches \(base)."
+    }
 }
 
-/// Repo and worktree, the branch with its base and distance from it, and the pull request.
+/// Repo and worktree, the branch with its base and distance from it, the
+/// pull request, and the Mac when it is another one. Each part gives way
+/// when the column is narrow: names truncate, the base and the pull
+/// request's state drop, and nothing is clipped.
 struct ChangesHeader: View {
     let changes: BranchChanges?
+    let place: ChangesPlace
     let pullRequest: ChangesPullRequest?
     let open: ((ChangesPullRequest) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
+            // The widest arrangement that fits: the worktree goes first, then
+            // the pull request's state, and only then does the name truncate.
+            ViewThatFits(in: .horizontal) {
+                titleLine(showsWorktree: true, compactPullRequest: false, truncates: false)
+                titleLine(showsWorktree: false, compactPullRequest: false, truncates: false)
+                titleLine(showsWorktree: false, compactPullRequest: true, truncates: false)
+                titleLine(showsWorktree: false, compactPullRequest: true, truncates: true)
+            }
             if let changes {
                 HStack(spacing: 6) {
-                    Text(changes.repoName).font(.headline).lineLimit(1)
-                    if let worktree = changes.worktreeName {
-                        Text("·").foregroundStyle(.secondary)
-                        Label(worktree, systemImage: "square.stack.3d.up").labelStyle(.titleAndIcon)
-                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        branchLine(changes, showsBase: true)
+                        branchLine(changes, showsBase: false)
                     }
-                    Spacer(minLength: 8)
-                    if let pullRequest { pullRequestView(pullRequest) }
-                }
-                HStack(spacing: 6) {
-                    Label(changes.branch ?? "Detached at \(changes.headShort ?? "HEAD")", systemImage: "arrow.triangle.branch")
-                        .font(.subheadline).lineLimit(1).truncationMode(.middle)
-                    if let base = changes.base, changes.branch != nil {
-                        Text("from").foregroundStyle(.secondary).font(.subheadline)
-                        Text(base).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 6)
                     if changes.ahead > 0 || changes.behind > 0 {
                         Text(distance(changes))
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
+                            .fixedSize()
                             .help("\(changes.ahead) commits ahead of and \(changes.behind) behind \(changes.base ?? "the base")")
                     }
                 }
-            } else {
-                Text("Changes").font(.headline)
+            }
+            if case .remote(let host) = place {
+                Label("On \(host)", systemImage: "network")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    .help("This checkout is on \(host) and is read over ssh.")
             }
         }
         .padding(.horizontal, 12)
@@ -127,26 +196,61 @@ struct ChangesHeader: View {
         .accessibilityElement(children: .combine)
     }
 
+    private func titleLine(showsWorktree: Bool, compactPullRequest: Bool, truncates: Bool) -> some View {
+        HStack(spacing: 6) {
+            Group {
+                if let changes {
+                    Text(changes.repoName)
+                } else {
+                    Text("Changes")
+                }
+            }
+            .font(.headline).lineLimit(1).truncationMode(.tail)
+            .fixedSize(horizontal: !truncates, vertical: false)
+            .help(changes?.root ?? "")
+            if showsWorktree, let worktree = changes?.worktreeName {
+                Label(worktree, systemImage: "square.stack.3d.up")
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    .fixedSize()
+                    .help("Worktree \(worktree)")
+            }
+            Spacer(minLength: 6)
+            if let pullRequest { pullRequestView(pullRequest, compact: compactPullRequest) }
+        }
+    }
+
+    private func branchLine(_ changes: BranchChanges, showsBase: Bool) -> some View {
+        HStack(spacing: 4) {
+            Label(changes.branch ?? "Detached at \(changes.headShort ?? "HEAD")", systemImage: "arrow.triangle.branch")
+                .lineLimit(1).truncationMode(.middle)
+            if showsBase, let base = changes.base, changes.branch != nil {
+                Text("from \(base)").foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            }
+        }
+        .font(.subheadline)
+    }
+
     private func distance(_ changes: BranchChanges) -> String {
-        [changes.ahead > 0 ? "↑\(changes.ahead)" : nil, changes.behind > 0 ? "↓\(changes.behind)" : nil]
+        [changes.ahead > 0 ? "\u{2191}\(changes.ahead)" : nil, changes.behind > 0 ? "\u{2193}\(changes.behind)" : nil]
             .compactMap { $0 }.joined(separator: " ")
     }
 
     @ViewBuilder
-    private func pullRequestView(_ pr: ChangesPullRequest) -> some View {
-        let label = HStack(spacing: 5) {
-            Image(systemName: "arrow.triangle.pull")
-            Text("#\(pr.number)").monospacedDigit()
-            Text(Self.stateText(pr)).foregroundStyle(.secondary)
+    private func pullRequestView(_ pr: ChangesPullRequest, compact: Bool) -> some View {
+        let label = HStack(spacing: 4) {
+            if !compact { Image(systemName: "arrow.triangle.pull") }
+            Text(verbatim: "#\(pr.number)").monospacedDigit()
+            if !compact { Text(Self.stateText(pr)).foregroundStyle(.secondary) }
             if let checks = pr.checks {
                 Image(systemName: checks.symbol).foregroundStyle(checks.tint).help("Checks \(checks.rawValue)")
             }
         }
         .font(.subheadline)
+        .fixedSize()
         if let open {
             Button { open(pr) } label: { label }
                 .buttonStyle(.plain)
-                .help("Open pull request #\(pr.number) in Development")
+                .help("Open pull request #\(pr.number), \(Self.stateText(pr).lowercased())")
         } else {
             label
         }
@@ -159,6 +263,50 @@ struct ChangesHeader: View {
         case .merged: "Merged"
         case .closed: "Closed"
         }
+    }
+}
+
+/// The scope switch, with the totals beside it when there is room. Narrower,
+/// the totals go (the summary below repeats them), and narrower still the
+/// switch becomes a pop-up menu, so it is always reachable.
+struct ScopeBar: View {
+    @ObservedObject var model: ChangesInspectorModel
+    let totals: String?
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                segmented
+                Spacer(minLength: 8)
+                if let totals {
+                    Text(totals).font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+            }
+            HStack {
+                segmented
+                Spacer(minLength: 0)
+            }
+            HStack {
+                Picker("Show", selection: $model.scope) {
+                    ForEach(ChangeScope.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+                Spacer(minLength: 0)
+            }
+        }
+        .help("All Changes is what a pull request would carry. Uncommitted is only what is not committed yet.")
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private var segmented: some View {
+        Picker("Scope", selection: $model.scope) {
+            ForEach(ChangeScope.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
     }
 }
 
@@ -188,26 +336,15 @@ struct ChangedFilesPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Picker("Scope", selection: $model.scope) {
-                    ForEach(ChangeScope.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help("All Changes is what a pull request would carry. Uncommitted is only what is not committed yet.")
-                Spacer(minLength: 8)
-                Text(totals).font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            ScopeBar(model: model, totals: totals)
             Divider()
             if changes.files.isEmpty {
-                ContentUnavailableView(model.scope == .allChanges ? "No Changes" : "Nothing Uncommitted",
-                                       systemImage: "checkmark.circle",
-                                       description: Text(model.scope == .allChanges
-                                                         ? "This checkout matches \(changes.base ?? "its base")."
-                                                         : "Everything here is committed."))
+                // Commits that add up to no change in any file: the commits show below.
+                Text(changes.omittedNewFiles > 0 ? "\(changes.omittedNewFiles) new files not shown"
+                                                  : "The commits below change no files overall.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
             } else {
                 ScrollViewReader { proxy in
                 List(selection: $model.selection) {
@@ -238,6 +375,7 @@ struct ChangedFilesPane: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     /// Return or Space: into the diff of the chosen file, where the arrows scroll it.
@@ -268,7 +406,7 @@ struct ChangeRows: View {
                         Image(systemName: "folder").foregroundStyle(.secondary)
                         Text(node.name).lineLimit(1).truncationMode(.head)
                         Spacer(minLength: 6)
-                        Text("\(node.fileCount)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("\(node.fileCount)").font(.callout.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                     }
                 }
             } else if let file = node.file {
@@ -277,7 +415,7 @@ struct ChangeRows: View {
                     // With the focus in the diff the list's own highlight turns grey; this keeps it clearly there.
                     .listRowBackground(model.selection == file.path && !listFocused
                                        ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : nil)
-                    .contextMenu { ChangedFileMenu(file: file, root: model.changes?.root) }
+                    .contextMenu { ChangedFileMenu(file: file, root: model.changes?.root, isRemote: model.place.isRemote) }
             }
         }
     }
@@ -297,7 +435,7 @@ struct ChangedFileRow: View {
             Text(name).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 6)
             if file.isBinary {
-                Text("binary").font(.callout).foregroundStyle(.secondary)
+                Text("binary").font(.callout).foregroundStyle(.secondary).fixedSize()
             } else {
                 HStack(spacing: 4) {
                     if let added = file.insertions, added > 0 {
@@ -308,6 +446,7 @@ struct ChangedFileRow: View {
                     }
                 }
                 .font(.callout.monospacedDigit())
+                .fixedSize()
             }
         }
         .accessibilityElement(children: .combine)
@@ -318,13 +457,15 @@ struct ChangedFileRow: View {
 struct ChangedFileMenu: View {
     let file: ChangedFile
     let root: String?
+    /// A file on another Mac: the same path here would be a different file.
+    var isRemote = false
 
     var body: some View {
         Button("Reveal in Finder") {
-            guard let root else { return }
+            guard let root, !isRemote else { return }
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: root).appendingPathComponent(file.path)])
         }
-        .disabled(root == nil || file.status == .deleted)
+        .disabled(root == nil || file.status == .deleted || isRemote)
         Button("Copy Path") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(file.path, forType: .string)

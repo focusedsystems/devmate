@@ -7,6 +7,8 @@ import SwiftUI
 // Draws the Changes inspector offscreen from a made-up repository and writes
 // PNGs. It opens no visible window, runs no git and reads no real folder.
 // Usage: ChangesInspectorSnapshot <output-directory>
+//        ChangesInspectorSnapshot <output-directory> --remote <ssh-alias> <folder>
+//        (reads that checkout over ssh, prints what it found and draws it)
 
 let outputDirectory = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? ".", isDirectory: true)
 try? FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
@@ -53,8 +55,27 @@ diff --git a/Sources/Orchard/Tagging/TagIndex.swift b/Sources/Orchard/Tagging/Ta
  }
 """
 
+enum Fixture: String { case populated, clean, commitsOnly, unreachable }
+
 struct FixtureSource: ChangesSource {
+    var fixture: Fixture = .populated
+    var branch = "feature/tag-filter"
+
+    var place: ChangesPlace { fixture == .unreachable ? .remote("studio-mac") : .thisMac }
+
     func changes(scope: ChangeScope) async throws -> BranchChanges {
+        switch fixture {
+        case .unreachable:
+            throw RemoteChangesError.unreachable(host: "studio-mac", detail: "ssh: connect to host studio-mac port 22: Operation timed out")
+        case .clean:
+            return BranchChanges(scope: scope, root: "/sample/orchard-notes", branch: nil, headShort: "c3a91f2",
+                                 base: "origin/main", compareTo: "abcdef1", ahead: 0, behind: 12, repoName: "orchard-notes")
+        case .commitsOnly where scope == .uncommitted:
+            return BranchChanges(scope: scope, root: "/sample/orchard-notes/.worktrees/tag-filter", branch: branch,
+                                 headShort: "c3a91f2", base: "origin/main", compareTo: "HEAD", ahead: 4, behind: 1,
+                                 repoName: "orchard-notes", worktreeName: "tag-filter")
+        default: break
+        }
         let all: [ChangedFile] = [
             .init(path: "README.md", status: .modified, insertions: 6, deletions: 1),
             .init(path: "Package.swift", status: .modified, insertions: 3, deletions: 0),
@@ -71,7 +92,7 @@ struct FixtureSource: ChangesSource {
             .init(path: "docs/tagging/design.md", status: .added, insertions: 27, deletions: 0),
             .init(path: "docs/tagging/migration.md", status: .renamed, insertions: 4, deletions: 2),
         ]
-        let files = scope == .allChanges ? all : Array(all.filter { ["README.md", "Sources/Orchard/Tagging/TagIndex.swift", "Sources/OrchardApp/TagFilterBar.swift"].contains($0.path) })
+        let files = scope == .allChanges || fixture == .commitsOnly ? all : Array(all.filter { ["README.md", "Sources/Orchard/Tagging/TagIndex.swift", "Sources/OrchardApp/TagFilterBar.swift"].contains($0.path) })
         let now = Date()
         let stamp = ISO8601DateFormatter()
         func commit(_ sha: String, _ subject: String, _ ago: TimeInterval) -> String {
@@ -79,7 +100,7 @@ struct FixtureSource: ChangesSource {
              stamp.string(from: now.addingTimeInterval(-ago)), subject].joined(separator: "\u{1f}") + "\u{1e}"
         }
         return BranchChanges(
-            scope: scope, root: "/sample/orchard-notes/.worktrees/tag-filter", branch: "feature/tag-filter",
+            scope: scope, root: "/sample/orchard-notes/.worktrees/tag-filter", branch: branch,
             headShort: "c3a91f2", base: "origin/main", compareTo: "abc", ahead: 4, behind: 1, files: files,
             commits: GitOutputParser.log(commit("c3a91f2", "Show the tag filter bar above the note list", 1800)
                                          + commit("91be07d", "Parse tags from the note body", 7200)
@@ -163,21 +184,16 @@ struct Window: View {
     }
 }
 
-@MainActor func draw(width: CGFloat, height: CGFloat, dark: Bool, selecting: String?) -> Data? {
+@MainActor func render<V: View>(_ view: V, size: NSSize, dark: Bool, settle: () -> Void = {}) -> Data? {
     let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     NSApp.appearance = appearance
-    let model = ChangesInspectorModel(source: FixtureSource())
-    let view = Window(model: model, width: width, pullRequest: .init(number: 42, state: .open, checks: .passing))
-        .frame(width: width, height: height)
-    let size = NSSize(width: width, height: height)
-    let host = NSHostingView(rootView: view)
+    let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
     host.appearance = appearance
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
     window.appearance = appearance
     window.contentView = host
     host.frame = NSRect(origin: .zero, size: size)
-    model.start()
-    model.selection = selecting
+    settle()
     for _ in 0..<60 {
         host.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
@@ -186,24 +202,131 @@ struct Window: View {
     host.displayIfNeeded()
     guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
     host.cacheDisplay(in: host.bounds, to: rep)
-    model.stop()
     return rep.representation(using: .png, properties: [:])
+}
+
+@MainActor func draw(width: CGFloat, height: CGFloat, dark: Bool, selecting: String?) -> Data? {
+    let model = ChangesInspectorModel(source: FixtureSource())
+    let view = Window(model: model, width: width, pullRequest: .init(number: 42, state: .open, checks: .passing))
+    defer { model.stop() }
+    return render(view, size: NSSize(width: width, height: height), dark: dark) {
+        model.start()
+        model.selection = selecting
+    }
+}
+
+/// The inspector column alone, at the width the column gives it.
+@MainActor func drawColumn(_ source: ChangesSource, width: CGFloat, dark: Bool, selecting: String?,
+                           pullRequest: ChangesPullRequest?, scope: ChangeScope = .allChanges) -> Data? {
+    let model = ChangesInspectorModel(source: source)
+    let view = ChangesInspectorView(model: model, pullRequest: pullRequest) { _ in }
+        .overlay(alignment: .leading) { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
+    defer { model.stop() }
+    return render(view, size: NSSize(width: width, height: 720), dark: dark) {
+        model.start()
+        model.scope = scope
+        if selecting != nil {
+            for _ in 0..<20 { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+            model.selection = selecting
+        }
+    }
+}
+
+func save(_ png: Data?, _ name: String) {
+    guard let png else { return print("could not draw \(name)") }
+    let url = outputDirectory.appendingPathComponent(name + ".png")
+    try? png.write(to: url)
+    print(url.path)
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.count >= 4, arguments[1] == "--remote" {
+    // A real read of a checkout on another Mac, to check the ssh path end to end.
+    let checkout = RemoteCheckout(alias: arguments[2], folder: arguments[3])
+    let source = RemoteChangesSource(checkout: checkout)
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+        let start = Date()
+        do {
+            let changes = try await source.changes(scope: .allChanges)
+            print("read in \(String(format: "%.2f", Date().timeIntervalSince(start)))s: \(changes.repoName) \(changes.branch ?? "detached") "
+                  + "base \(changes.base ?? "none") ahead \(changes.ahead) behind \(changes.behind) "
+                  + "\(changes.files.count) files \(changes.commits.count) commits")
+            if let file = changes.files.first(where: { $0.status == .untracked }) ?? changes.files.first {
+                let diff = try await source.diff(of: file, in: changes)
+                print("diff of \(file.path) (\(file.status.title)): \(diff.split(separator: "\n").count) lines")
+            }
+            let again = Date()
+            _ = try await source.changes(scope: .uncommitted)
+            print("second read in \(String(format: "%.2f", Date().timeIntervalSince(again)))s")
+        } catch {
+            print("failed: \(error.localizedDescription) \(error)")
+        }
+        done.signal()
+    }
+    while done.wait(timeout: .now()) == .timedOut { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+    MainActor.assumeIsolated {
+        for dark in [false, true] {
+            save(drawColumn(source, width: 320, dark: dark, selecting: nil, pullRequest: nil),
+                 "remote-real-320-\(dark ? "dark" : "light")")
+        }
+    }
+    exit(0)
 }
 
 let jobs: [(name: String, width: CGFloat, height: CGFloat, dark: Bool, select: String?)] = [
     ("changes-1200-light", 1200, 760, false, "Sources/Orchard/Tagging/TagIndex.swift"),
     ("changes-1200-dark", 1200, 760, true, "Sources/Orchard/Tagging/TagIndex.swift"),
-    ("changes-1600-light", 1600, 900, false, "Sources/Orchard/Tagging/TagIndex.swift"),
-    ("changes-1600-dark", 1600, 900, true, "Sources/Orchard/Tagging/TagIndex.swift"),
     ("changes-summary-1200-light", 1200, 760, false, nil),
 ]
 
+let pr = ChangesPullRequest(number: 1287, state: .open, checks: .passing)
+let longBranch = "rod/feature/tag-filter-with-a-very-long-descriptive-branch-name"
+
+/// Every width of one state side by side, as one image, with the columns' own edges shown.
+@MainActor func sheet(_ make: () -> ChangesSource, dark: Bool, selecting: String?, pullRequest: ChangesPullRequest?) -> Data? {
+    let widths: [CGFloat] = [240, 260, 320, 480]
+    let models = widths.map { _ in ChangesInspectorModel(source: make()) }
+    let view = HStack(alignment: .top, spacing: 16) {
+        ForEach(Array(widths.enumerated()), id: \.offset) { index, width in
+            ChangesInspectorView(model: models[index], pullRequest: pullRequest) { _ in }
+                .frame(width: width, height: 720)
+                .overlay { Rectangle().stroke(Color(nsColor: .separatorColor), lineWidth: 1) }
+        }
+    }
+    .padding(16)
+    .background(Color(nsColor: .underPageBackgroundColor))
+    defer { models.forEach { $0.stop() } }
+    return render(view, size: NSSize(width: widths.reduce(0, +) + 16 * 5, height: 752), dark: dark) {
+        models.forEach { $0.start() }
+        if let selecting {
+            for _ in 0..<20 { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+            models.forEach { $0.selection = selecting }
+        }
+    }
+}
+
 MainActor.assumeIsolated {
     for job in jobs {
-        if let png = draw(width: job.width, height: job.height, dark: job.dark, selecting: job.select) {
-            let url = outputDirectory.appendingPathComponent(job.name + ".png")
-            try? png.write(to: url)
-            print(url.path)
+        save(draw(width: job.width, height: job.height, dark: job.dark, selecting: job.select), job.name)
+    }
+    let states: [(String, () -> ChangesSource, String?, ChangesPullRequest?)] = [
+        ("clean", { FixtureSource(fixture: .clean) }, nil, nil),
+        ("populated-diff", { FixtureSource(fixture: .populated) }, "Sources/Orchard/Tagging/TagIndex.swift", pr),
+        ("commits-only", { FixtureSource(fixture: .commitsOnly, branch: longBranch) }, nil,
+         ChangesPullRequest(number: 1287, state: .draft, checks: .pending)),
+        ("unreachable", { FixtureSource(fixture: .unreachable) }, nil, nil),
+    ]
+    for (name, make, selecting, pullRequest) in states {
+        for dark in [false, true] {
+            let tone = dark ? "dark" : "light"
+            save(sheet(make, dark: dark, selecting: selecting, pullRequest: pullRequest), "sheet-\(name)-\(tone)")
+            if CommandLine.arguments.contains("--columns") {
+                for width: CGFloat in [260, 320, 480] {
+                    save(drawColumn(make(), width: width, dark: dark, selecting: selecting, pullRequest: pullRequest),
+                         "\(name)-\(Int(width))-\(tone)")
+                }
+            }
         }
     }
 }
