@@ -19,6 +19,11 @@ struct RepoGitView: View {
     @ObservedObject private var worktrees: WorktreesModel
     let searchText: String
 
+    /// The narrowest either pane is drawn: the list or commit form, and the diff.
+    static let paneMinimumWidth: CGFloat = 320
+    /// Both panes and the divider between them.
+    static let minimumWidth: CGFloat = paneMinimumWidth * 2 + 1
+
     init(model: RepoWorkspaceModel, searchText: String) {
         self.model = model
         worktrees = model.worktrees
@@ -367,7 +372,7 @@ struct RepoGitView: View {
                     }
                     focusedPanelContents
                 }
-                .frame(minWidth: 320, idealWidth: leftWidth, maxWidth: 900)
+                .frame(minWidth: Self.paneMinimumWidth, idealWidth: leftWidth, maxWidth: 900)
 
                 Group {
                     switch state.focusedPanel {
@@ -392,7 +397,7 @@ struct RepoGitView: View {
                         RepoEditorPane(model: model)
                     }
                 }
-                .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: Self.paneMinimumWidth, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
