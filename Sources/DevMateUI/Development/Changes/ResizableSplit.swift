@@ -6,6 +6,9 @@ import SwiftUI
 /// and starts at 45 percent for the top.
 struct ResizableSplit<Top: View, Bottom: View>: View {
     @SceneStorage("devmate.changes.split") private var stored = ResizableSplit.defaultFraction
+    /// The position last chosen here. Scene storage keeps nothing in a view an
+    /// app hosts outside a SwiftUI scene, and the divider must still stay put.
+    @State private var chosen: Double?
     @State private var dragStart: Double?
     @State private var live: Double?
     let top: Top
@@ -30,7 +33,7 @@ struct ResizableSplit<Top: View, Bottom: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let height = proxy.size.height
-            let fraction = Self.clamped(live ?? stored, height: height)
+            let fraction = Self.clamped(live ?? chosen ?? stored, height: height)
             let topHeight = max(0, (height - Self.handle) * fraction)
             VStack(spacing: 0) {
                 top.frame(height: topHeight)
@@ -40,35 +43,82 @@ struct ResizableSplit<Top: View, Bottom: View>: View {
         }
     }
 
+    private func keep(_ fraction: Double) {
+        chosen = fraction
+        stored = fraction
+    }
+
     private func divider(height: CGFloat, fraction: Double) -> some View {
         ZStack {
-            Color.clear
             Divider()
+            SplitHandle(
+                changed: { distance in
+                    let start = dragStart ?? fraction
+                    dragStart = start
+                    live = Self.clamped(start + Double(distance / max(1, height - Self.handle)), height: height)
+                },
+                ended: {
+                    if let live { keep(live) }
+                    live = nil
+                    dragStart = nil
+                },
+                reset: { keep(Self.defaultFraction) })
         }
         .frame(height: Self.handle)
-        .contentShape(Rectangle())
-        .onHover { inside in
-            if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
-        }
-        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-            .onChanged { value in
-                let start = dragStart ?? fraction
-                dragStart = start
-                live = Self.clamped(start + Double(value.translation.height / max(1, height - Self.handle)), height: height)
-            }
-            .onEnded { _ in
-                if let live { stored = live }
-                live = nil
-                dragStart = nil
-            })
-        .onTapGesture(count: 2) { stored = Self.defaultFraction }
         .accessibilityElement()
         .accessibilityLabel("Divider between changed files and diff")
         .accessibilityValue("\(Int((fraction * 100).rounded())) percent for the file list")
         .accessibilityAdjustableAction { direction in
             let step = direction == .increment ? 0.05 : -0.05
-            stored = Self.clamped(fraction + step, height: height)
+            keep(Self.clamped(fraction + step, height: height))
         }
         .help("Drag to resize. Double-click to reset.")
+    }
+}
+
+/// The divider's grab area: an AppKit view, so it tracks the whole drag
+/// whatever the panes beside it do with the mouse, takes the first click in a
+/// window behind, and shows the resize pointer over its whole height.
+struct SplitHandle: NSViewRepresentable {
+    /// The pointer is this far below where the drag began.
+    let changed: (CGFloat) -> Void
+    let ended: () -> Void
+    let reset: () -> Void
+
+    func makeNSView(context: Context) -> HandleView {
+        let view = HandleView()
+        view.handle = self
+        return view
+    }
+
+    func updateNSView(_ view: HandleView, context: Context) { view.handle = self }
+
+    final class HandleView: NSView {
+        var handle: SplitHandle?
+        private var start: CGFloat?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeUpDown) }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                start = nil
+                handle?.reset()
+            } else {
+                start = event.locationInWindow.y
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let start else { return }
+            handle?.changed(start - event.locationInWindow.y)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard start != nil else { return }
+            start = nil
+            handle?.ended()
+        }
     }
 }
