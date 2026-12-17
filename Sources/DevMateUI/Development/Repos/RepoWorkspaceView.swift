@@ -638,7 +638,9 @@ public struct RepoWorkspaceView: View {
                 RepoInsightsWidgets(model: model, maxHeight: 340)
                 RepoGitView(model: model, searchText: searchText)
             }
-            .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+            // Its Git client's two panes, so the split narrows the list
+            // before it squeezes them.
+            .frame(minWidth: RepoGitView.minimumWidth, maxWidth: .infinity, maxHeight: .infinity)
         }
         .overlay(alignment: .bottom) {
             if let notice = model.notice {
