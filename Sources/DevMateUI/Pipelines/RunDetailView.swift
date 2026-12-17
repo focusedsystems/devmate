@@ -437,8 +437,10 @@ public struct RunDetailCommands: Commands {
             Button("View Raw Log") { model?.showRawLog() }
                 .keyboardShortcut("l", modifiers: [.command, .option])
                 .disabled(model?.selection == nil || model?.log.text.isEmpty != false)
+            // Option-Command-I is also the inspector key in the apps that host this menu, and a menu shows a
+            // shortcut on one enabled item at a time, so the command claims it only while it can act.
             Button("View Task Inputs") { model?.showTaskInputs() }
-                .keyboardShortcut("i", modifiers: [.command, .option])
+                .keyboardShortcut(model?.canShowTaskInputs == true ? KeyboardShortcut("i", modifiers: [.command, .option]) : nil)
                 .disabled(model?.canShowTaskInputs != true)
             Toggle("Follow Running Log", isOn: Binding(get: { model?.follow ?? true }, set: { model?.follow = $0 }))
                 .keyboardShortcut("e", modifiers: [.command, .option])
