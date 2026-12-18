@@ -78,6 +78,19 @@ final class BranchChangesTests: XCTestCase {
         XCTAssertEqual(uncommitted.files.count, 3)
     }
 
+    func testANestedWorkTreeIsNeverListedAsAFile() async throws {
+        try write("plain.txt", "one\n")
+        let nested = folder.appendingPathComponent("tools/vendored")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        _ = ProcessRunner.run("/usr/bin/env", ["git", "init", "-q"], directory: nested, timeout: 30)
+        try write("tools/vendored/inside.txt", "inside\n")
+        try shell("git", "worktree", "add", "-q", ".worktrees/side", "-b", "side")
+
+        let changes = try await GitWorkingCopy(path: folder.path).branchChanges(scope: .uncommitted, base: "main")
+        XCTAssertEqual(changes.files.map(\.path), ["plain.txt"], "nested work trees are skipped, not shown as binary files")
+        XCTAssertEqual(changes.omittedNewFiles, 0)
+    }
+
     func testDiffOfOneFile() async throws {
         try write("keep.txt", "one\ntwo\nthree\n")
         let copy = GitWorkingCopy(path: folder.path)
