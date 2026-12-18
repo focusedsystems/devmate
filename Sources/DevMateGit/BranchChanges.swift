@@ -151,6 +151,14 @@ public enum ChangeParser {
         return files
     }
 
+    /// `git ls-files --others -z` output as new files, less those already
+    /// listed. Git names a folder that is a work tree of its own (a nested
+    /// repository, a linked worktree or a submodule not yet added) once, with
+    /// a trailing slash; it is not a file of this checkout, so it is left out.
+    public static func newFiles(_ output: String, known: Set<String> = []) -> [String] {
+        GitOutputParser.paths(output).filter { !$0.hasSuffix("/") && !known.contains($0) }
+    }
+
     /// `git diff --numstat -z` output as line counts by path; nil counts mean binary.
     public static func numstat(_ output: String) -> [String: (insertions: Int?, deletions: Int?)] {
         let fields = output.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
@@ -251,7 +259,7 @@ extension GitWorkingCopy {
             return file
         }
         let known = Set(files.map(\.path))
-        let untracked = GitOutputParser.paths(otherOutput.stdout).filter { !known.contains($0) }
+        let untracked = ChangeParser.newFiles(otherOutput.stdout, known: known)
         for path in untracked.prefix(Self.newFileCap) {
             let lines = newFileLineCount(path)
             files.append(ChangedFile(path: path, status: .untracked, insertions: lines, deletions: lines.map { _ in 0 }))

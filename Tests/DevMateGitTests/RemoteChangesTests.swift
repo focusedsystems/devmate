@@ -108,7 +108,7 @@ final class RemoteChangesTests: XCTestCase {
         let answer = "banner from a login shell\n\n\(m):begin\n\n\(m):top\n/r/repo\n\(m):dirs\n/r/repo/.git\n/r/repo/.git\n"
             + "\n\(m):head\nabc1234\n\n\(m):branch\nfeature\n\n\(m):base\norigin/main\n\(m):counts\n1\t2\n"
             + "\n\(m):compare\nabcdef1\n\(m):names\nM\0a.txt\0\n\(m):namesexit\n0\n\(m):numstat\n3\t1\ta.txt\0"
-            + "\n\(m):untracked\nnew.txt\0big.bin\0\n\(m):counted\n2\tnew.txt\0\n\(m):end\n"
+            + "\n\(m):untracked\nnew.txt\0big.bin\0.worktrees/side/\0vendor/lib/\0\n\(m):counted\n2\tnew.txt\0\n\(m):end\n"
         guard case .changes(let changes) = RemoteChangesScript.parseListing(answer, mark: m, scope: .allChanges) else {
             return XCTFail("did not parse")
         }

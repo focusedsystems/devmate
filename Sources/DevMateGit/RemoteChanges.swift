@@ -331,7 +331,7 @@ public enum RemoteChangesScript {
             return file
         }
         let known = Set(files.map(\.path))
-        let untracked = GitOutputParser.paths(s["untracked"] ?? "").filter { !known.contains($0) }
+        let untracked = ChangeParser.newFiles(s["untracked"] ?? "", known: known)
         var lineCounts: [String: Int] = [:]
         for field in (s["counted"] ?? "").split(separator: "\0") {
             guard let tab = field.firstIndex(of: "\t"), let n = Int(field[..<tab]) else { continue }
