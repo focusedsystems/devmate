@@ -115,6 +115,9 @@ public protocol ProjectsProvider: Sendable {
     func items(in container: String) async throws -> [WorkItem]
     /// One item in full, with its body and comments.
     func item(container: String, number: Int) async throws -> WorkItem
+    /// `item` read again in full. A provider that spans hosts uses the row
+    /// itself, not only its container, to find the host it came from.
+    func fullItem(_ item: WorkItem) async throws -> WorkItem
     func links(for item: WorkItem) async throws -> [WorkLink]
     func metadata(for container: String) async throws -> WorkMetadata
 
@@ -182,6 +185,9 @@ extension ProjectsProvider {
     }
     public func closeReasons(for item: WorkItem) -> [WorkCloseReason] { closeReasons }
     public func laneProvider(for item: WorkItem) -> LaneItemProvider? { laneProvider }
+    public func fullItem(_ item: WorkItem) async throws -> WorkItem {
+        try await self.item(container: item.container, number: item.number)
+    }
     public func links(for item: WorkItem) async throws -> [WorkLink] { [] }
     public func metadata(for container: String) async throws -> WorkMetadata { WorkMetadata() }
 

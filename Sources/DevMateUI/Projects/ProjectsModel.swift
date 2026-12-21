@@ -715,31 +715,38 @@ public final class ProjectsModel: ObservableObject {
         // Nothing is read until the sign-in lands; `isAwaitingSignIn` going
         // false reads it then.
         guard !isAwaitingSignIn else { return }
-        let container = item.container, number = item.number
+        let container = item.container
         let wantsLinks = features.contains(.linkedPullRequests)
         let wantsRelations = features.contains(.relations)
         let wantsAttachments = features.contains(.attachments)
         let wantsSchema = features.contains(.fields)
         let provider = provider
         detailTask = Task {
+            // The links, relations and attachments are read alongside the
+            // item, but the item shows as soon as it lands: an item with many
+            // linked pull requests takes far longer to list them than to read.
+            async let found = wantsLinks ? (try? await provider.links(for: item)) ?? [] : []
+            async let related = wantsRelations ? (try? await provider.relations(for: item)) ?? [] : []
+            async let attached = wantsAttachments ? (try? await provider.attachments(for: item)) ?? [] : []
             do {
-                async let full = provider.item(container: container, number: number)
-                async let found = wantsLinks ? (try? await provider.links(for: item)) ?? [] : []
-                async let related = wantsRelations ? (try? await provider.relations(for: item)) ?? [] : []
-                async let attached = wantsAttachments ? (try? await provider.attachments(for: item)) ?? [] : []
-                let (value, foundLinks) = try await (full, found)
+                let value = try await provider.fullItem(item)
                 guard !Task.isCancelled else { return }
                 detail = value
-                links = foundLinks
-                relations = await related
-                attachments = await attached
-                if wantsSchema, let schema = try? await provider.fieldSchema(for: value) { fieldSchemas[value.id] = schema }
                 replaceInList(value)
+                isLoadingDetail = false
+                let (foundRelations, foundAttachments) = await (related, attached)
+                guard !Task.isCancelled else { return }
+                relations = foundRelations
+                attachments = foundAttachments
+                if wantsSchema, let schema = try? await provider.fieldSchema(for: value) { fieldSchemas[value.id] = schema }
+                let foundLinks = await found
+                guard !Task.isCancelled else { return }
+                links = foundLinks
             } catch {
                 guard !Task.isCancelled else { return }
                 detailError = error.localizedDescription
+                isLoadingDetail = false
             }
-            if !Task.isCancelled { isLoadingDetail = false }
         }
         loadMetadata(container)
     }
@@ -781,7 +788,7 @@ public final class ProjectsModel: ObservableObject {
         if selectedItemID == item.id {
             loadDetail()
             if let fallback { store(fallback) }
-        } else if let fresh = try? await provider.item(container: item.container, number: item.number) {
+        } else if let fresh = try? await provider.fullItem(item) {
             store(fresh)
         } else if let fallback {
             store(fallback)
@@ -895,7 +902,7 @@ public final class ProjectsModel: ObservableObject {
     }
 
     func lanePolicy(for item: WorkItem) -> LanePromptPolicy? {
-        if let composite = provider as? CompositeProjectsProvider { return composite.host(for: item.container)?.lanePolicy }
+        if let composite = provider as? CompositeProjectsProvider { return composite.host(for: item)?.lanePolicy }
         return configuration.lanePolicy
     }
 
@@ -911,7 +918,7 @@ public final class ProjectsModel: ObservableObject {
         let provider = provider
         Task {
             do {
-                let full = try await provider.item(container: item.container, number: item.number)
+                let full = try await provider.fullItem(item)
                 onOpenLane(LaneSafety.issueRequest(for: full.untrustedIssue(provider: laneProvider), policy: policy))
             } catch {
                 actionError = "No lane was opened: \(error.localizedDescription)"
@@ -1001,7 +1008,7 @@ public final class ProjectsModel: ObservableObject {
         Task {
             do {
                 try await provider.apply(change, to: item)
-                if let fresh = try? await provider.item(container: item.container, number: item.number) {
+                if let fresh = try? await provider.fullItem(item) {
                     store(fresh)
                     if detail?.id == fresh.id { detail = fresh }
                 } else {

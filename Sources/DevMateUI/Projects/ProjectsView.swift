@@ -114,7 +114,7 @@ public struct ProjectsView: View {
             ProjectsLoadErrorBar(model: model)
             ProjectsErrorBanner(message: $model.actionError)
             MoveFailureBanner(model: model)
-            if model.mode == .mine { ProjectsMineStrip(model: model, header: mineHeader) }
+            ProjectsMineStrip(model: model, header: mineHeader)
             DirectHitBanner(model: model)
             DetailSplitView(fraction: $model.detailFraction, showsDetail: model.selectedItem != nil || model.revealing != nil,
                             minLeading: 360, minTrailing: 400, leadingIsSidebar: false) {

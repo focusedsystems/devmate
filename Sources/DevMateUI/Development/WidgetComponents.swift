@@ -168,7 +168,7 @@ struct WidgetRowLayout: Layout {
         let width = usableWidth(proposedWidth, count: subviews.count)
         let rawSpans = subviews.map { max(1, $0[WidgetSpan.self]) }
         let unitsPerRow = wraps
-            ? max(1, Int((width + spacing) / (minUnitWidth + spacing)))
+            ? Self.unitsPerRow(width: width, spacing: spacing, minUnitWidth: minUnitWidth)
             : rawSpans.filter { $0 < Self.fullRow }.reduce(0, +)
         let rows = WidgetRowPacking.rows(spans: rawSpans, unitsPerRow: max(1, unitsPerRow), fullRow: Self.fullRow)
         let spans = rawSpans.map { min($0, max(1, unitsPerRow)) }
@@ -192,6 +192,12 @@ struct WidgetRowLayout: Layout {
             y += rowHeight + spacing
         }
         return (placements, max(0, y - spacing))
+    }
+
+    /// How many units of at least `minUnitWidth` fit across `width`.
+    static func unitsPerRow(width: CGFloat, spacing: CGFloat, minUnitWidth: CGFloat) -> Int {
+        guard width.isFinite, width > 0 else { return 1 }
+        return max(1, Int((width + spacing) / (minUnitWidth + spacing)))
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

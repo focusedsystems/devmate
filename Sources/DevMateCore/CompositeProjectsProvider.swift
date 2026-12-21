@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// One host's provider and the containers it owns, for a mixed Projects view.
 public struct ProjectsHostSource: Sendable {
@@ -23,30 +24,79 @@ public struct ProjectsHostSource: Sendable {
 }
 
 /// Several hosts' Projects providers read as one, so every host's items list
-/// together the way the Development lists do. A call about an item or a
-/// container goes to the host that owns its container; boards and queries
-/// carry their host in their id.
+/// together the way the Development lists do. A call about an item goes to
+/// the host that returned it; a call about a container goes to the host that
+/// lists it, or else the one whose items carry it; boards and queries carry
+/// their host in their id. Nothing is ever sent to a host by default: a
+/// container no host claims is refused rather than guessed, so an item from
+/// one host never reaches another's reader.
 public struct CompositeProjectsProvider: ProjectsProvider {
     public let hosts: [ProjectsHostSource]
+    private let ledger = HostLedger()
     private static let separator: Character = "\u{1F}"
 
     public init(hosts: [ProjectsHostSource]) {
         self.hosts = hosts
     }
 
-    /// The host that owns `container`, or the first host when none lists it.
-    public func hostIndex(for container: String) -> Int {
+    /// The host that owns `container`: the one host that lists it, else the
+    /// one host whose items were seen in it, else nil. With a single host,
+    /// always that host.
+    public func hostIndex(for container: String) -> Int? {
+        guard hosts.count > 1 else { return hosts.isEmpty ? nil : 0 }
         let wanted = container.lowercased()
-        return hosts.firstIndex { $0.containers.contains { $0.lowercased() == wanted } } ?? 0
+        let listed = hosts.indices.filter { hosts[$0].containers.contains { $0.lowercased() == wanted } }
+        if listed.count == 1 { return listed[0] }
+        let seen = ledger.hosts(ofContainer: wanted)
+        if seen.count == 1 { return seen.first }
+        if let first = listed.first { return first }
+        return seen.min()
+    }
+
+    /// The host an item came from: the host that returned it, else the host
+    /// whose address it carries, else the owner of its container.
+    public func hostIndex(for item: WorkItem) -> Int? {
+        guard hosts.count > 1 else { return hosts.isEmpty ? nil : 0 }
+        if let seen = ledger.host(ofItem: item.id) { return seen }
+        if let url = URL(string: item.url), !item.url.isEmpty,
+           let index = hosts.indices.first(where: { hosts[$0].provider.itemReference(for: url) != nil }) {
+            return index
+        }
+        return hostIndex(for: item.container)
+    }
+
+    private func hostIndex(container: String, number: Int) -> Int? {
+        if hosts.count > 1, let seen = ledger.host(ofItem: "\(container)#\(number)") { return seen }
+        return hostIndex(for: container)
     }
 
     public func host(for container: String) -> ProjectsHostSource? {
-        hosts.isEmpty ? nil : hosts[hostIndex(for: container)]
+        hostIndex(for: container).map { hosts[$0] }
+    }
+
+    public func host(for item: WorkItem) -> ProjectsHostSource? {
+        hostIndex(for: item).map { hosts[$0] }
     }
 
     private func provider(for container: String) throws -> any ProjectsProvider {
-        guard let host = host(for: container) else { throw ProjectsProviderError("No host is configured.") }
-        return host.provider
+        guard let index = hostIndex(for: container) else { throw Self.unowned(container) }
+        return hosts[index].provider
+    }
+
+    private func host(of item: WorkItem) throws -> any ProjectsProvider {
+        guard let index = hostIndex(for: item) else { throw Self.unowned(item.container) }
+        return hosts[index].provider
+    }
+
+    private static func unowned(_ container: String) -> ProjectsProviderError {
+        ProjectsProviderError("No configured host owns \(container).")
+    }
+
+    /// Notes which host returned these rows, so later calls about them go
+    /// back to it.
+    private func remember(_ items: [WorkItem], host index: Int) -> [WorkItem] {
+        if hosts.count > 1 { ledger.record(items, host: index) }
+        return items
     }
 
     func tagged(_ id: String, host index: Int) -> String { "\(index)\(Self.separator)\(id)" }
@@ -78,19 +128,19 @@ public struct CompositeProjectsProvider: ProjectsProvider {
     public var closeReasons: [WorkCloseReason] { hosts.first?.provider.closeReasons ?? [] }
 
     public func closeReasons(for item: WorkItem) -> [WorkCloseReason] {
-        host(for: item.container)?.provider.closeReasons(for: item) ?? []
+        host(for: item)?.provider.closeReasons(for: item) ?? []
     }
 
     public var laneProvider: LaneItemProvider? { hosts.lazy.compactMap(\.provider.laneProvider).first }
 
     public func laneProvider(for item: WorkItem) -> LaneItemProvider? {
-        host(for: item.container)?.provider.laneProvider(for: item)
+        host(for: item)?.provider.laneProvider(for: item)
     }
 
     public func allowsImage(_ url: URL?) -> Bool { hosts.contains { $0.provider.allowsImage(url) } }
 
     public func reference(for item: WorkItem) -> String {
-        host(for: item.container)?.provider.reference(for: item) ?? item.id
+        host(for: item)?.provider.reference(for: item) ?? item.id
     }
 
     public func currentPerson() async throws -> String? {
@@ -106,15 +156,24 @@ public struct CompositeProjectsProvider: ProjectsProvider {
     }
 
     public func items(in container: String) async throws -> [WorkItem] {
-        try await provider(for: container).items(in: container)
+        guard let index = hostIndex(for: container) else { throw Self.unowned(container) }
+        return remember(try await hosts[index].provider.items(in: container), host: index)
     }
 
     public func item(container: String, number: Int) async throws -> WorkItem {
-        try await provider(for: container).item(container: container, number: number)
+        guard let index = hostIndex(container: container, number: number) else { throw Self.unowned(container) }
+        let found = try await hosts[index].provider.item(container: container, number: number)
+        return remember([found], host: index)[0]
+    }
+
+    public func fullItem(_ item: WorkItem) async throws -> WorkItem {
+        guard let index = hostIndex(for: item) else { throw Self.unowned(item.container) }
+        let found = try await hosts[index].provider.fullItem(item)
+        return remember([found], host: index)[0]
     }
 
     public func links(for item: WorkItem) async throws -> [WorkLink] {
-        try await provider(for: item.container).links(for: item)
+        try await host(of: item).links(for: item)
     }
 
     public func metadata(for container: String) async throws -> WorkMetadata {
@@ -126,15 +185,15 @@ public struct CompositeProjectsProvider: ProjectsProvider {
     }
 
     public func apply(_ change: WorkItemChange, to item: WorkItem) async throws {
-        try await provider(for: item.container).apply(change, to: item)
+        try await host(of: item).apply(change, to: item)
     }
 
     public func comment(_ body: String, on item: WorkItem) async throws {
-        try await provider(for: item.container).comment(body, on: item)
+        try await host(of: item).comment(body, on: item)
     }
 
     public func comment(_ body: String, mentions: [WorkPerson], on item: WorkItem) async throws {
-        try await provider(for: item.container).comment(body, mentions: mentions, on: item)
+        try await host(of: item).comment(body, mentions: mentions, on: item)
     }
 
     public func boards() async throws -> [WorkBoardSummary] {
@@ -155,6 +214,7 @@ public struct CompositeProjectsProvider: ProjectsProvider {
         let (index, inner) = try untagged(id)
         var board = try await hosts[index].provider.board(id: inner)
         board.id = id
+        _ = remember(board.cards.compactMap(\.item), host: index)
         return board
     }
 
@@ -187,42 +247,50 @@ public struct CompositeProjectsProvider: ProjectsProvider {
         let (index, inner) = try untagged(query.id)
         var original = query
         original.id = inner
-        return try await hosts[index].provider.run(original)
+        return remember(try await hosts[index].provider.run(original), host: index)
     }
 
     public func results(of query: WorkQuerySummary) async throws -> WorkQueryResult {
         let (index, inner) = try untagged(query.id)
         var original = query
         original.id = inner
-        return try await hosts[index].provider.results(of: original)
+        let result = try await hosts[index].provider.results(of: original)
+        _ = remember(result.rows.map(\.item), host: index)
+        return result
     }
 
     public func itemReference(for url: URL) -> WorkItemReference? {
-        hosts.lazy.compactMap { $0.provider.itemReference(for: url) }.first
+        for (index, host) in hosts.enumerated() {
+            guard let reference = host.provider.itemReference(for: url) else { continue }
+            if hosts.count > 1 { ledger.record(itemID: "\(reference.container)#\(reference.number)", host: index) }
+            return reference
+        }
+        return nil
     }
 
     // MARK: Optional capabilities
 
-    private func host(of item: WorkItem) throws -> any ProjectsProvider { try provider(for: item.container) }
-
     public func assignedItems() async throws -> [WorkItem] {
         var found: [WorkItem] = []
-        for host in hosts where host.provider.features.contains(.assignedItems) {
-            found += (try? await host.provider.assignedItems()) ?? []
+        for (index, host) in hosts.enumerated() where host.provider.features.contains(.assignedItems) {
+            found += remember((try? await host.provider.assignedItems()) ?? [], host: index)
         }
         return found
     }
 
     public func items(in container: String, options: WorkListOptions) async throws -> WorkListResult {
-        try await provider(for: container).items(in: container, options: options)
+        guard let index = hostIndex(for: container) else { throw Self.unowned(container) }
+        var result = try await hosts[index].provider.items(in: container, options: options)
+        result.items = remember(result.items, host: index)
+        return result
     }
 
     public func allItems(options: WorkListOptions) async throws -> WorkListResult {
         var found: [WorkItem] = []
         var truncated = false
-        for host in hosts where host.provider.features.contains(.orgWideList) {
+        for (index, host) in hosts.enumerated() where host.provider.features.contains(.orgWideList) {
             let result = try await host.provider.allItems(options: options)
-            found += result.items
+            found += remember(result.items, host: index)
             truncated = truncated || result.truncated
         }
         return WorkListResult(items: found, truncated: truncated)
@@ -272,7 +340,7 @@ public struct CompositeProjectsProvider: ProjectsProvider {
 
     /// The mention for a person on one item's host.
     public func mention(_ person: WorkPerson, on item: WorkItem) -> String {
-        host(for: item.container)?.provider.mention(person) ?? "@" + person.id
+        host(for: item)?.provider.mention(person) ?? "@" + person.id
     }
 
     public func createBranch(_ request: WorkBranchRequest, for item: WorkItem) async throws {
@@ -284,5 +352,35 @@ public struct CompositeProjectsProvider: ProjectsProvider {
             throw ProjectsProviderError("No host can create boards.")
         }
         return try await host.provider.createBoard(title: title, owner: owner)
+    }
+}
+
+/// Which host each item, and each container, came back from.
+final class HostLedger: Sendable {
+    private struct State {
+        var items: [String: Int] = [:]
+        var containers: [String: Set<Int>] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    func record(_ items: [WorkItem], host index: Int) {
+        guard !items.isEmpty else { return }
+        state.withLock { state in
+            for item in items {
+                state.items[item.id.lowercased()] = index
+                state.containers[item.container.lowercased(), default: []].insert(index)
+            }
+        }
+    }
+
+    func record(itemID: String, host index: Int) {
+        state.withLock { $0.items[itemID.lowercased()] = index }
+    }
+
+    func host(ofItem id: String) -> Int? { state.withLock { $0.items[id.lowercased()] } }
+
+    func hosts(ofContainer container: String) -> Set<Int> {
+        state.withLock { $0.containers[container.lowercased()] ?? [] }
     }
 }
