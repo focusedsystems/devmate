@@ -26,7 +26,9 @@ public struct RunDetailView<Header: View>: View {
                 RunLogPane(model: model, fontScale: fontScale)
                     .frame(minWidth: 360, maxWidth: .infinity)
             }
+            .frame(maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .focusedSceneValue(\.runDetailModel, model)
         .task { await model.run() }
         .sheet(item: $model.sheet) { sheet in

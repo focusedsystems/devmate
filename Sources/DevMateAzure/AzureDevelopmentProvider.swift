@@ -28,8 +28,36 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
     }
 
     public func runDetail(for run: DevPipelineRun, in repo: DevRepo) -> (any RunDetailProvider)? {
-        guard let (project, _) = try? cli.address(of: repo) else { return nil }
+        guard let (cli, project) = try? place(of: run, in: repo) else { return nil }
         return AzureRunDetail(organization: cli.organization, project: project, buildID: run.runID, token: token)
+    }
+
+    /// The organisation and project a run's own address names, such as
+    /// `https://<host>/<organisation>/<project>/_build/results?buildId=1`.
+    /// Nil when the address is not a build page.
+    static func runPlace(_ address: String) -> (organization: String, project: String)? {
+        guard let url = URL(string: address), let scheme = url.scheme, let host = url.host else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard let marker = parts.firstIndex(of: "_build"), marker >= 1 else { return nil }
+        let project = parts[marker - 1].removingPercentEncoding ?? parts[marker - 1]
+        let root = "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
+        let organization = ([root] + parts[..<(marker - 1)]).joined(separator: "/")
+        return project.isEmpty ? nil : (organization, project)
+    }
+
+    /// Where a run lives: the organisation and project its own row names,
+    /// and only when it names none, the repository's registry remote. A run
+    /// read from the host's list already says where it ran, so a local
+    /// checkout's remote or a default project never decides it.
+    func place(of run: DevPipelineRun, in repo: DevRepo) throws -> (cli: AzureCLI, project: String) {
+        if let found = Self.runPlace(run.url) {
+            var scoped = cli
+            if AzureCLI.normalized(found.organization).lowercased() != cli.organization.lowercased() {
+                scoped.organization = AzureCLI.normalized(found.organization)
+            }
+            return (scoped, found.project)
+        }
+        return (cli, try cli.address(of: repo).project)
     }
 
     public var kind: RepoProviderKind { .azureDevOps }
@@ -86,7 +114,7 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         guard !failedOnly else {
             throw AzureCLIError("Azure DevOps cannot re-run only the failed jobs from here. Run it again in full.")
         }
-        let (project, _) = try cli.address(of: repo)
+        let (cli, project) = try place(of: run, in: repo)
         let build = try cli.decode(AzBuild.self, project: project, path: "build/builds/\(run.runID)")
         guard let definition = build.definition?.id else { throw AzureCLIError("The run has no pipeline to queue.") }
         try cli.request(method: "POST", project: project, path: "build/builds",
@@ -104,14 +132,14 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
 
     public func cancel(_ run: DevPipelineRun, in repo: DevRepo) throws {
         try require(run.repoID, in: repo)
-        let (project, _) = try cli.address(of: repo)
+        let (cli, project) = try place(of: run, in: repo)
         try cli.request(method: "PATCH", project: project, path: "build/builds/\(run.runID)",
                         body: AzureJSON.text(["status": "cancelling"]), contentType: "application/json")
     }
 
     public func log(of run: DevPipelineRun, in repo: DevRepo) throws -> String {
         try require(run.repoID, in: repo)
-        let (project, _) = try cli.address(of: repo)
+        let (cli, project) = try place(of: run, in: repo)
         let timeline = try cli.decode(AzTimeline.self, project: project, path: "build/builds/\(run.runID)/timeline")
         var ids = timeline.records.filter { run.state == .failed ? $0.result == "failed" : true }
             .sorted { ($0.order ?? 0) < ($1.order ?? 0) }.compactMap { $0.log?.id }
