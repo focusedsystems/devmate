@@ -116,7 +116,7 @@ extension ProjectsModel {
         Task {
             do {
                 try await provider.apply(change, to: item)
-                if let fresh = try? await provider.item(container: item.container, number: item.number) {
+                if let fresh = try? await provider.fullItem(item) {
                     store(fresh)
                     if detail?.id == fresh.id { detail = fresh }
                 }
