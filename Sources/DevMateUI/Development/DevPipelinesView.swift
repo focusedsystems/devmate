@@ -398,12 +398,17 @@ private struct DevRunLogPane<Header: View>: View {
             Divider()
             if let problem {
                 ContentUnavailableView("No Log", systemImage: "doc.text", description: Text(problem))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if isLoading && text.isEmpty {
                 ProgressView("Reading the log…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 DevLogTextView(text: text)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // The header stays at the top and the log takes the rest, whatever
+        // the log's own size.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .task(id: run.id) {
             do {
                 text = try await model.log(of: run)

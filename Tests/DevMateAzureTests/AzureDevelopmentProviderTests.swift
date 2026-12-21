@@ -325,3 +325,37 @@ import Testing
         #expect(run.state == .needsAction)
     }
 }
+
+@Suite struct AzureRunPlaceTests {
+    private func run(url: String) -> DevPipelineRun {
+        DevPipelineRun(repoID: "r", repo: "widget", runID: 42, title: "Run", pipeline: "ci", branch: "main", event: nil,
+                       state: .succeeded, isFinished: true, detail: "", startedAt: nil, updatedAt: nil, url: url)
+    }
+
+    /// A repository whose remote names no project, with no default project.
+    private let bare = DevRepo(id: "r", name: "widget", path: "/tmp/widget", remote: "widget", provider: .azureDevOps, kind: .repo)
+
+    @Test func aRunsOwnAddressNamesItsOrganizationAndProject() throws {
+        let place = try #require(AzureDevelopmentProvider.runPlace("https://devops.example.com/example/Gadgets/_build/results?buildId=42"))
+        #expect(place.organization == "https://devops.example.com/example")
+        #expect(place.project == "Gadgets")
+        let spaced = try #require(AzureDevelopmentProvider.runPlace("https://devops.example.com/example/Big%20Project/_build/results?buildId=1"))
+        #expect(spaced.project == "Big Project")
+        #expect(AzureDevelopmentProvider.runPlace("https://devops.example.com/example/Gadgets/_git/widget") == nil)
+    }
+
+    @Test func aRunGoesWhereItsRowSaysNotWhereTheRemoteDoes() throws {
+        let provider = AzureDevelopmentProvider(cli: AzureCLI(organization: "https://devops.example.com/example", executable: nil))
+        let (cli, project) = try provider.place(of: run(url: "https://devops.example.com/other/Gadgets/_build/results?buildId=42"),
+                                                in: bare)
+        #expect(project == "Gadgets")
+        #expect(cli.organization == "https://devops.example.com/other")
+        #expect(provider.runDetail(for: run(url: "https://devops.example.com/example/Gadgets/_build/results?buildId=42"), in: bare) != nil)
+    }
+
+    @Test func aRunWithoutABuildAddressFallsBackToTheRemote() {
+        let provider = AzureDevelopmentProvider(cli: AzureCLI(organization: "https://devops.example.com/example", executable: nil))
+        #expect(throws: AzureCLIError.self) { try provider.place(of: run(url: ""), in: bare) }
+        #expect(provider.runDetail(for: run(url: ""), in: bare) == nil)
+    }
+}
