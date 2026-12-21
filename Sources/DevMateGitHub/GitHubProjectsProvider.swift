@@ -50,8 +50,19 @@ public struct GitHubProjectsProvider: ProjectsProvider {
         return login.isEmpty ? nil : login
     }
 
+    /// A repository with issues turned off, as most forks have, has none to
+    /// list rather than a read that failed.
     public func items(in container: String) async throws -> [WorkItem] {
-        try await off { try $0.issues(repo: container) }.map(Self.workItem)
+        do {
+            return try await off { try $0.issues(repo: container) }.map(Self.workItem)
+        } catch where Self.hasIssuesDisabled(error) {
+            return []
+        }
+    }
+
+    /// Whether `gh` refused because the repository has issues turned off.
+    static func hasIssuesDisabled(_ error: Error) -> Bool {
+        error.localizedDescription.range(of: "has disabled issues", options: .caseInsensitive) != nil
     }
 
     public func item(container: String, number: Int) async throws -> WorkItem {

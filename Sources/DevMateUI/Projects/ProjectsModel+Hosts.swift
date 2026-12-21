@@ -14,7 +14,7 @@ extension ProjectsModel {
 
     /// The host that owns an item's container.
     public func host(of item: WorkItem) -> ProjectsHostSource? {
-        (provider as? CompositeProjectsProvider)?.host(for: item.container)
+        (provider as? CompositeProjectsProvider)?.host(for: item)
     }
 
     /// The host shown alone; nil when every host shows or the saved one is
@@ -41,8 +41,7 @@ extension ProjectsModel {
 
     func inHostFilter(_ item: WorkItem) -> Bool {
         guard let active = activeHost else { return true }
-        let wanted = item.container.lowercased()
-        return active.containers.contains { $0.lowercased() == wanted }
+        return host(of: item)?.name == active.name
     }
 
     func queryInHostFilter(_ query: WorkQuerySummary) -> Bool {
@@ -61,14 +60,13 @@ extension ProjectsModel {
     /// How many items the open mode shows from one host, before the host
     /// filter, for its chip.
     public func itemCount(host name: String) -> Int {
-        guard let host = hosts.first(where: { $0.name == name }) else { return 0 }
-        let owned = Set(host.containers.map { $0.lowercased() })
+        guard hosts.contains(where: { $0.name == name }) else { return 0 }
         let base: [WorkItem]
         switch mode {
-        case .mine: base = displayedItems.filter(isMine)
+        case .mine: base = mineItems
         case .queries: base = queryItems
         case .recent, .all, .board: base = displayedItems
         }
-        return query.apply(base).filter { owned.contains($0.container.lowercased()) }.count
+        return query.apply(base).filter { host(of: $0)?.name == name }.count
     }
 }

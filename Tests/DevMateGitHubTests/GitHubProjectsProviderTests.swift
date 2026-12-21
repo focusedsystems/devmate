@@ -85,3 +85,10 @@ final class GitHubProjectsProviderTests: XCTestCase {
         XCTAssertNil(provider.itemReference(for: URL(string: "https://example.com/example/widgets/issues/7")!))
     }
 }
+
+final class GitHubIssuesDisabledTests: XCTestCase {
+    func testARepositoryWithIssuesOffReadsAsEmpty() {
+        XCTAssertTrue(GitHubProjectsProvider.hasIssuesDisabled(GitHubCLIError("the 'example/fork' repository has disabled issues")))
+        XCTAssertFalse(GitHubProjectsProvider.hasIssuesDisabled(GitHubCLIError("HTTP 404: Not Found")))
+    }
+}
