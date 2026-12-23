@@ -17,6 +17,7 @@ public struct ChangesInspectorView: View {
     private let openPullRequest: ((ChangesPullRequest) -> Void)?
     private let refreshToken: Int
     @Environment(\.appearsActive) private var appearsActive
+    @State private var quickLook = ChangeQuickLook()
 
     /// The checkout at `folder`, read with git on this Mac.
     /// - Parameters:
@@ -67,7 +68,8 @@ public struct ChangesInspectorView: View {
         .clipped()
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { model.setActive(appearsActive); model.start() }
-        .onDisappear { model.stop() }
+        .onDisappear { quickLook.close(); model.stop() }
+        .environment(\.changeQuickLook, ChangeQuickLookAction { quickLook.toggle(model) } isShowing: { quickLook.isShowing })
         .onChange(of: appearsActive) { _, active in model.setActive(active) }
         .onChange(of: checkout) { _, new in
             if let new { model.use(new.source(base: base)) }
@@ -111,15 +113,12 @@ public struct ChangesInspectorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let changes):
             if Self.isQuiet(changes) {
-                // One calm state for a checkout with nothing to show, with the
-                // scope switch kept so the other scope is one click away.
-                VStack(spacing: 0) {
-                    ScopeBar(model: model, totals: nil)
-                    Divider()
-                    ContentUnavailableView(changes.scope == .allChanges ? "No Changes" : "Nothing Uncommitted",
-                                           systemImage: "checkmark.circle",
-                                           description: Text(Self.quietText(changes)))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The same two panes as a checkout with changes: the calm state
+                // above, with the scope switch kept, and the commits below.
+                if changes.recentCommits.isEmpty {
+                    quiet(changes)
+                } else {
+                    ResizableSplit { quiet(changes) } bottom: { ChangeSummaryView(changes: changes) }
                 }
             } else {
                 ResizableSplit {
@@ -128,6 +127,17 @@ public struct ChangesInspectorView: View {
                     ChangeDetailPane(model: model, changes: changes, focus: $focus)
                 }
             }
+        }
+    }
+
+    private func quiet(_ changes: BranchChanges) -> some View {
+        VStack(spacing: 0) {
+            ScopeBar(model: model, totals: nil)
+            Divider()
+            ContentUnavailableView(changes.scope == .allChanges ? "No Changes" : "Nothing Uncommitted",
+                                   systemImage: "checkmark.circle",
+                                   description: Text(Self.quietText(changes)))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -333,6 +343,7 @@ struct ChangedFilesPane: View {
     @ObservedObject var model: ChangesInspectorModel
     let changes: BranchChanges
     var focus: FocusState<ChangesInspectorView.Pane?>.Binding
+    @Environment(\.changeQuickLook) private var quickLook
 
     var body: some View {
         VStack(spacing: 0) {
@@ -357,7 +368,11 @@ struct ChangedFilesPane: View {
                 .listStyle(.inset)
                 .focused(focus, equals: .list)
                 .onKeyPress(.return) { show() }
-                .onKeyPress(.space) { show() }
+                .onKeyPress(.space, phases: .down) { _ in
+                    guard model.selection != nil else { return .ignored }
+                    quickLook?()
+                    return .handled
+                }
                 .environment(\.defaultMinListRowHeight, 22)
                 .listRowSeparator(.hidden)
                 .onCopyCommand {
@@ -378,7 +393,7 @@ struct ChangedFilesPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    /// Return or Space: into the diff of the chosen file, where the arrows scroll it.
+    /// Return: into the diff of the chosen file, where the arrows scroll it.
     private func show() -> KeyPress.Result {
         guard model.selection != nil else { return .ignored }
         focus.wrappedValue = .diff
@@ -395,6 +410,7 @@ struct ChangeRows: View {
     let nodes: [ChangeTreeNode]
     @ObservedObject var model: ChangesInspectorModel
     var listFocused = true
+    @Environment(\.changeQuickLook) private var quickLook
 
     var body: some View {
         ForEach(nodes) { node in
@@ -415,7 +431,15 @@ struct ChangeRows: View {
                     // With the focus in the diff the list's own highlight turns grey; this keeps it clearly there.
                     .listRowBackground(model.selection == file.path && !listFocused
                                        ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : nil)
-                    .contextMenu { ChangedFileMenu(file: file, root: model.changes?.root, isRemote: model.place.isRemote) }
+                    .contextMenu {
+                        Button("Quick Look") {
+                            let showing = quickLook?.isShowing ?? false
+                            model.selection = file.path
+                            if !showing { quickLook?() }
+                        }
+                        Divider()
+                        ChangedFileMenu(file: file, root: model.changes?.root, isRemote: model.place.isRemote)
+                    }
             }
         }
     }
@@ -424,12 +448,18 @@ struct ChangeRows: View {
 struct ChangedFileRow: View {
     let file: ChangedFile
     let name: String
+    /// The row is on the solid selection colour, where only white text reads.
+    @Environment(\.backgroundProminence) private var prominence
+
+    private func color(_ color: Color) -> AnyShapeStyle {
+        prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(color)
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             Text(file.status.letter)
                 .font(.system(.callout, design: .monospaced).weight(.semibold))
-                .foregroundStyle(ChangeColors.status(file.status))
+                .foregroundStyle(color(ChangeColors.status(file.status)))
                 .frame(width: 14)
                 .help(file.status.title)
             Text(name).lineLimit(1).truncationMode(.middle)
@@ -439,10 +469,10 @@ struct ChangedFileRow: View {
             } else {
                 HStack(spacing: 4) {
                     if let added = file.insertions, added > 0 {
-                        Text("+\(added)").foregroundStyle(ChangeColors.addition)
+                        Text("+\(added)").foregroundStyle(color(ChangeColors.addition))
                     }
                     if let removed = file.deletions, removed > 0 {
-                        Text("−\(removed)").foregroundStyle(ChangeColors.deletion)
+                        Text("−\(removed)").foregroundStyle(color(ChangeColors.deletion))
                     }
                 }
                 .font(.callout.monospacedDigit())

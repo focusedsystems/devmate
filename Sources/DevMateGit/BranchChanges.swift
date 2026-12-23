@@ -90,6 +90,9 @@ public struct BranchChanges: Sendable, Equatable {
     /// New files past the cap, left out so a build folder cannot flood the list.
     public var omittedNewFiles: Int
     public var commits: [RepoCommit]
+    /// The checkout's latest commits, the branch's own or not, to show where
+    /// the branch has none of its own.
+    public var recentCommits: [RepoCommit]
     /// The repository's folder name, the same for every worktree of it.
     public var repoName: String
     /// The worktree's own name when this checkout is a linked worktree, which is its folder name.
@@ -102,7 +105,8 @@ public struct BranchChanges: Sendable, Equatable {
 
     public init(scope: ChangeScope, root: String, branch: String? = nil, headShort: String? = nil, base: String? = nil,
                 compareTo: String? = nil, ahead: Int = 0, behind: Int = 0, files: [ChangedFile] = [],
-                omittedNewFiles: Int = 0, commits: [RepoCommit] = [], repoName: String? = nil, worktreeName: String? = nil) {
+                omittedNewFiles: Int = 0, commits: [RepoCommit] = [], recentCommits: [RepoCommit] = [],
+                repoName: String? = nil, worktreeName: String? = nil) {
         self.repoName = repoName ?? (root as NSString).lastPathComponent
         self.worktreeName = worktreeName
         self.scope = scope
@@ -116,6 +120,7 @@ public struct BranchChanges: Sendable, Equatable {
         self.files = files
         self.omittedNewFiles = omittedNewFiles
         self.commits = commits
+        self.recentCommits = recentCommits
     }
 }
 
@@ -186,6 +191,8 @@ extension GitWorkingCopy {
     static let newFileCap = 400
     /// A new file larger than this has no line count.
     static let newFileCountLimit = 512 * 1024
+    /// How many of the checkout's latest commits are read.
+    static let recentCommitLimit = 30
     /// Git's empty tree, for a checkout with no commit yet.
     static let emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
@@ -221,6 +228,8 @@ extension GitWorkingCopy {
         result.headShort = hasHead ? head.stdout.trimmed : nil
         let branch = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], extraEnvironment: Self.readEnvironment)
         result.branch = branch.succeeded ? branch.stdout.trimmed : nil
+
+        if hasHead { result.recentCommits = (try? await log(limit: Self.recentCommitLimit, ref: "HEAD")) ?? [] }
 
         let base = await resolveBase(requested)
         result.base = base

@@ -20,11 +20,15 @@ struct ChangeDetailPane: View {
     }
 }
 
-/// Unified, read only, no cards: rows on the pane's own background.
+/// Unified, read only, no cards: rows on the pane's own background. The
+/// Quick Look window shows the same view with room for all of it.
 struct ChangeDiffView: View {
     @ObservedObject var model: ChangesInspectorModel
     let file: ChangedFile
     var focus: FocusState<ChangesInspectorView.Pane?>.Binding
+    /// In the Quick Look window, what closes it. Nil in the pane under the file list.
+    var close: (() -> Void)?
+    @Environment(\.changeQuickLook) private var quickLook
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,9 +57,46 @@ struct ChangeDiffView: View {
                 .fixedSize(horizontal: !truncates, vertical: false)
                 .help(file.path)
             Spacer(minLength: 6)
-            if showsCount { hunkCount }
+            if showsCount { lineCounts; hunkCount }
             hunkButtons
+            if close != nil {
+                fileButtons
+            } else {
+                Button { quickLook?() } label: { Label("Quick Look", systemImage: "eye") }
+                    .labelStyle(.iconOnly)
+                    .keyboardShortcut("y", modifiers: .command)
+                    .help("Show the whole diff in a floating window (Space or ⌘Y)")
+                    .fixedSize()
+            }
         }
+    }
+
+    /// The outline beside the pane already shows these; the window has no outline.
+    @ViewBuilder
+    private var lineCounts: some View {
+        if close != nil, !file.isBinary {
+            HStack(spacing: 4) {
+                Text("+\(file.insertions ?? 0)").foregroundStyle(ChangeColors.addition)
+                Text("\u{2212}\(file.deletions ?? 0)").foregroundStyle(ChangeColors.deletion)
+            }
+            .font(.callout.monospacedDigit()).fixedSize()
+        }
+    }
+
+    private var fileButtons: some View {
+        ControlGroup {
+            Button { model.stepFile(-1) } label: { Label("Previous File", systemImage: "chevron.left") }
+                .keyboardShortcut(.leftArrow, modifiers: [.control, .command])
+                .disabled(model.file(-1) == nil)
+                .help("Previous file (⌃⌘←)")
+            Button { model.stepFile(1) } label: { Label("Next File", systemImage: "chevron.right") }
+                .keyboardShortcut(.rightArrow, modifiers: [.control, .command])
+                .disabled(model.file(1) == nil)
+                .help("Next file (⌃⌘→)")
+        }
+        .labelStyle(.iconOnly)
+        .controlGroupStyle(.navigation)
+        .fixedSize()
     }
 
     @ViewBuilder
@@ -98,7 +139,8 @@ struct ChangeDiffView: View {
             if let reason = model.diff.emptyReason {
                 ContentUnavailableView(reason, systemImage: "doc")
             } else {
-                DiffRows(diff: model.diff, focus: model.hunkIndex, paneFocus: focus)
+                DiffRows(diff: model.diff, focus: model.hunkIndex, paneFocus: focus, close: close)
+                    .id(file.path)
             }
         }
     }
@@ -108,6 +150,7 @@ struct DiffRows: View {
     let diff: PreparedDiff
     let focus: Int
     var paneFocus: FocusState<ChangesInspectorView.Pane?>.Binding
+    var close: (() -> Void)?
     @State private var viewportWidth: CGFloat = 0
 
     var body: some View {
@@ -124,7 +167,12 @@ struct DiffRows: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color(nsColor: .quaternaryLabelColor).opacity(0.25))
                             .id("hunk-\(hunk.id)")
-                        ForEach(hunk.rows) { DiffRow(row: $0) }
+                        ForEach(hunk.rows) { row in
+                            DiffRow(row: row).contextMenu {
+                                Button("Copy Line") { copy(String(row.text.characters)) }
+                                Button("Copy Change") { copy(hunk.patchText) }
+                            }
+                        }
                     }
                     if diff.omittedRows > 0 {
                         Text("\(diff.omittedRows) more lines not shown")
@@ -138,7 +186,13 @@ struct DiffRows: View {
             .focusable()
             .focusEffectDisabled()
             .focused(paneFocus, equals: .diff)
+            .onKeyPress(.space, phases: .down) { _ in
+                guard let close else { return .ignored }
+                close()
+                return .handled
+            }
             .onKeyPress(.escape) {
+                if let close { close(); return .handled }
                 paneFocus.wrappedValue = .list
                 return .handled
             }
@@ -148,6 +202,11 @@ struct DiffRows: View {
             }
         }
         .accessibilityLabel("Diff")
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 
@@ -212,7 +271,8 @@ struct DiffRow: View {
     }
 }
 
-/// With no file chosen: what the branch carries.
+/// With no file chosen: the commits the branch carries, or, when it carries
+/// none or only uncommitted work is shown, the checkout's latest ones.
 struct ChangeSummaryView: View {
     let changes: BranchChanges
 
@@ -227,29 +287,31 @@ struct ChangeSummaryView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             Divider()
-            if changes.scope == .uncommitted || changes.commits.isEmpty {
+            if commits.isEmpty {
                 ContentUnavailableView("Choose a File", systemImage: "doc.text.magnifyingglass",
-                                       description: Text(changes.scope == .allChanges
-                                                         ? "Nothing is committed on this branch yet. Choose a file to see its diff."
-                                                         : "Its diff shows here."))
+                                       description: Text("Nothing is committed yet. Choose a file to see its diff."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(changes.commits, id: \.sha) { commit in
+                List(commits, id: \.sha) { commit in
                     ViewThatFits(in: .horizontal) {
                         CommitRow(commit: commit, narrow: false)
                         CommitRow(commit: commit, narrow: true)
                     }
                 }
                 .listStyle(.inset)
-                .accessibilityLabel("Commits on this branch")
+                .accessibilityLabel(showsOwn ? "Commits on this branch" : "Recent commits")
             }
         }
     }
+
+    private var showsOwn: Bool { changes.scope == .allChanges && !changes.commits.isEmpty }
+    var commits: [RepoCommit] { showsOwn ? changes.commits : changes.recentCommits }
 
     /// "3 commits · 12 files changed · +40 −8", or without the line counts when narrow.
     func headline(full: Bool) -> String {
         let commits = changes.commits.count
         let files = changes.files.count
+        if files == 0, !showsOwn { return "Recent commits" }
         var parts: [String] = []
         if changes.scope == .allChanges, commits > 0 { parts.append("\(commits) \(commits == 1 ? "commit" : "commits")") }
         parts.append(full ? "\(files) \(files == 1 ? "file" : "files") changed" : "\(files) \(files == 1 ? "file" : "files")")

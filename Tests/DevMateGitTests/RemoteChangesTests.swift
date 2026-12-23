@@ -153,6 +153,8 @@ final class RemoteChangesTests: XCTestCase {
             XCTAssertEqual(remote.ahead, local.ahead)
             XCTAssertEqual(remote.commits.map(\.sha), local.commits.map(\.sha))
             XCTAssertEqual(remote.repoName, local.repoName)
+            XCTAssertEqual(remote.recentCommits, local.recentCommits)
+            XCTAssertEqual(local.recentCommits.map(\.subject), ["Add a line", "Start"], "\(scope)")
         }
     }
 
@@ -172,6 +174,7 @@ final class RemoteChangesTests: XCTestCase {
         let changes = try await reader().branchChanges(scope: .allChanges)
         XCTAssertEqual(changes.files, [])
         XCTAssertEqual(changes.commits.count, 0)
+        XCTAssertEqual(changes.recentCommits.map(\.subject), ["Start"], "a clean checkout still has commits to show")
         XCTAssertEqual(changes.base, "main")
     }
 

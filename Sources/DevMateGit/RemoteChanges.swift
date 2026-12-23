@@ -158,7 +158,11 @@ public enum RemoteChangesScript {
         compare=HEAD
         if [ "$hashead" = no ]; then
           compare=4b825dc642cb6eb9a060e54bf8d69288fbee4904
-        elif [ -n "$base" ]; then
+        else
+          mark recent; g log --no-ext-diff --no-textconv --no-show-signature -n \(GitWorkingCopy.recentCommitLimit) \\
+            --format='\(GitOutputParser.logFormat)' HEAD 2>/dev/null
+        fi
+        if [ "$hashead" = yes ] && [ -n "$base" ]; then
           mark counts; g rev-list --left-right --count "$base...HEAD" 2>/dev/null
           if [ "$scope" = allChanges ]; then
             mark log; g log --no-ext-diff --no-textconv --no-show-signature -n "$limit" \\
@@ -323,6 +327,7 @@ public enum RemoteChangesScript {
             if parts.count == 2 { (result.behind, result.ahead) = (parts[0], parts[1]) }
         }
         if scope == .allChanges, let log = s["log"] { result.commits = GitOutputParser.log(log) }
+        if let recent = s["recent"] { result.recentCommits = GitOutputParser.log(recent) }
 
         let counts = ChangeParser.numstat(s["numstat"] ?? "")
         var files = ChangeParser.nameStatus(names).map { file -> ChangedFile in

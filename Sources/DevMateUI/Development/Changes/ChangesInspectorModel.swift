@@ -19,6 +19,14 @@ struct PreparedDiff: Equatable {
         let id: Int
         let header: String
         let rows: [Row]
+
+        /// The hunk as git writes it, to paste elsewhere.
+        var patchText: String {
+            ([header] + rows.map { row in
+                let sign = switch row.kind { case .addition: "+"; case .deletion: "-"; case .context: " "; case .note: "\\ " }
+                return sign + String(row.text.characters)
+            }).joined(separator: "\n") + "\n"
+        }
     }
 
     var hunks: [Hunk] = []
@@ -27,7 +35,10 @@ struct PreparedDiff: Equatable {
     /// Rows left out past the cap.
     var omittedRows = 0
 
+    /// The most rows the pane under the file list draws.
     static let rowCap = 3000
+    /// The most the Quick Look window draws, which is there to show all of it.
+    static let wholeRowCap = 100_000
 }
 
 @MainActor
@@ -60,6 +71,10 @@ public final class ChangesInspectorModel: ObservableObject {
     @Published private(set) var diff = PreparedDiff()
     /// Folders the person collapsed; every other folder is open.
     @Published var collapsed: Set<String> = []
+    /// Whether to prepare all of a long diff, as the Quick Look window asks while it is open.
+    var showsWholeDiff = false {
+        didSet { if showsWholeDiff, !oldValue, diff.omittedRows > 0 { loadDiff(quiet: true) } }
+    }
     /// The hunk the navigation last moved to.
     @Published var hunkIndex = -1
 
@@ -74,7 +89,9 @@ public final class ChangesInspectorModel: ObservableObject {
     private var pending = false
     private var lastStart = Date.distantPast
     private var running = false
-    private var active = true
+    private var active: Bool { windowActive || quickLookActive }
+    private var windowActive = true
+    private var quickLookActive = false
     private var dirty = false
 
     /// The fewest seconds between two reads while files keep changing.
@@ -135,9 +152,15 @@ public final class ChangesInspectorModel: ObservableObject {
     }
 
     /// Whether the window is in front. A window behind only notes that something changed.
-    public func setActive(_ value: Bool) {
+    public func setActive(_ value: Bool) { setActive(window: value, quickLook: quickLookActive) }
+
+    /// The Quick Look window in front counts as this one in front: its diff has to stay current.
+    func setQuickLookActive(_ value: Bool) { setActive(window: windowActive, quickLook: value) }
+
+    private func setActive(window: Bool, quickLook: Bool) {
+        let value = window || quickLook
         let cameForward = value && !active
-        active = value
+        (windowActive, quickLookActive) = (window, quickLook)
         // A remote checkout says nothing when it changes, so coming forward is a reason to look.
         if value, dirty || (cameForward && place.isRemote) { refresh(force: false) }
         restartPolling()
@@ -224,11 +247,11 @@ public final class ChangesInspectorModel: ObservableObject {
             return
         }
         if !quiet { diffPhase = .loading }
-        let source = source
+        let source = source, cap = showsWholeDiff ? PreparedDiff.wholeRowCap : PreparedDiff.rowCap
         diffTask = Task { [weak self] in
             do {
                 let text = try await source.diff(of: file, in: changes)
-                let prepared = await Task.detached(priority: .userInitiated) { DiffPreparation.prepare(text, file: file) }.value
+                let prepared = await Task.detached(priority: .userInitiated) { DiffPreparation.prepare(text, file: file, cap: cap) }.value
                 guard !Task.isCancelled, let self, self.selection == file.path else { return }
                 if self.diff != prepared { self.diff = prepared }
                 self.diffPhase = .ready
@@ -245,6 +268,26 @@ public final class ChangesInspectorModel: ObservableObject {
         })
     }
 
+    /// The files in the outline's order, top to bottom.
+    var filesInOrder: [ChangedFile] {
+        func files(_ nodes: [ChangeTreeNode]) -> [ChangedFile] {
+            nodes.flatMap { node in node.children.map(files) ?? node.file.map { [$0] } ?? [] }
+        }
+        return files(tree)
+    }
+
+    /// The file `delta` places from the chosen one, or nil past either end.
+    func file(_ delta: Int) -> ChangedFile? {
+        let files = filesInOrder
+        guard let here = files.firstIndex(where: { $0.path == selection }), files.indices.contains(here + delta) else { return nil }
+        return files[here + delta]
+    }
+
+    /// Choose the next or previous file, here and in the outline.
+    func stepFile(_ delta: Int) {
+        if let file = file(delta) { selection = file.path }
+    }
+
     /// Move to the next or previous hunk; the diff view scrolls to `hunkIndex`.
     func stepHunk(_ delta: Int) {
         guard !diff.hunks.isEmpty else { return }
@@ -254,7 +297,7 @@ public final class ChangesInspectorModel: ObservableObject {
 
 /// Turns git's patch text into rows, with the syntax colours DevMate's editor uses.
 enum DiffPreparation {
-    static func prepare(_ text: String, file: ChangedFile) -> PreparedDiff {
+    static func prepare(_ text: String, file: ChangedFile, cap: Int = PreparedDiff.rowCap) -> PreparedDiff {
         let patch = DiffParser.parse(text)
         let hunks = patch.files.flatMap(\.hunks)
         guard !hunks.isEmpty else {
@@ -266,7 +309,7 @@ enum DiffPreparation {
             return empty
         }
         let language = CodeLanguage.detect(path: file.path, source: "")
-        var remaining = PreparedDiff.rowCap
+        var remaining = cap
         var omitted = 0
         var prepared: [PreparedDiff.Hunk] = []
         var rowID = 0
