@@ -41,6 +41,20 @@ final class ChangesInspectorStateTests: XCTestCase {
         XCTAssertEqual(view.headline(full: false), "1 file")
     }
 
+    func testCommitsShowWheneverNoFileIsChosen() {
+        func commits(_ subject: String) -> [RepoCommit] {
+            GitOutputParser.log("a\u{1f}a\u{1f}n\u{1f}e\u{1f}2026-01-01T00:00:00Z\u{1f}\(subject)\u{1e}")
+        }
+        var changes = BranchChanges(scope: .allChanges, root: "/r", commits: commits("Mine"), recentCommits: commits("Latest"))
+        XCTAssertEqual(ChangeSummaryView(changes: changes).commits.map(\.subject), ["Mine"], "the branch's own come first")
+        changes.scope = .uncommitted
+        XCTAssertEqual(ChangeSummaryView(changes: changes).commits.map(\.subject), ["Latest"])
+        changes.scope = .allChanges
+        changes.commits = []
+        XCTAssertEqual(ChangeSummaryView(changes: changes).commits.map(\.subject), ["Latest"])
+        XCTAssertEqual(ChangeSummaryView(changes: changes).headline(full: true), "Recent commits")
+    }
+
     func testAnUnreachableMacIsItsOwnStateAndTryAgainReadsAgain() async throws {
         let model = ChangesInspectorModel(source: Stub(result: .failure(.unreachable(host: "studio-mac", detail: "timed out"))))
         XCTAssertEqual(model.place, .remote("studio-mac"))

@@ -1,0 +1,139 @@
+import AppKit
+import DevMateCore
+import DevMateGit
+@testable import DevMateUI
+import SwiftUI
+import XCTest
+
+@MainActor
+final class ChangeQuickLookTests: XCTestCase {
+    /// Made-up files; `long.txt` has more lines than the pane under the list draws.
+    struct Fixture: ChangesSource {
+        var clean = false
+        func changes(scope: ChangeScope) async throws -> BranchChanges {
+            let log = (1...12).map { n in
+                "\(n)\u{1f}abc12\(n % 10)\(n % 7)\u{1f}Example\u{1f}dev@example.com\u{1f}2026-01-\(String(format: "%02d", n))T00:00:00Z\u{1f}Example commit number \(n)"
+            }.joined(separator: "\u{1e}") + "\u{1e}"
+            return BranchChanges(scope: scope, root: "/r/example-service", branch: "main", base: "origin/main", behind: clean ? 137 : 0,
+                                 files: clean ? [] : [
+                                    ChangedFile(path: "README.md", status: .modified, insertions: 5, deletions: 0),
+                                    ChangedFile(path: "Sources/App/Greeting.swift", status: .modified, insertions: 15, deletions: 5),
+                                    ChangedFile(path: "Sources/App/long.txt", status: .added, insertions: 5000, deletions: 0),
+                                 ], recentCommits: GitOutputParser.log(log))
+        }
+        func diff(of file: ChangedFile, in changes: BranchChanges) async throws -> String {
+            let head = "diff --git a/\(file.path) b/\(file.path)\n--- a/\(file.path)\n+++ b/\(file.path)\n"
+            if file.path.hasSuffix("long.txt") {
+                return head + "@@ -0,0 +1,5000 @@\n" + (1...5000).map { "+line \($0)" }.joined(separator: "\n") + "\n"
+            }
+            return head + (0..<4).map { block in
+                let at = block * 40 + 1
+                return "@@ -\(at),6 +\(at),7 @@ func example\(block)()\n     let name = \"example\"\n-    let count = \(block)\n"
+                    + "+    let count = \(block + 1) // one more than before\n+    print(\"hello, \\(name)\", count)\n     return count\n }\n"
+            }.joined()
+        }
+        func watchedFolders() async -> [String] { [] }
+    }
+
+    private func model(choosing path: String? = nil, clean: Bool = false) async throws -> ChangesInspectorModel {
+        let model = ChangesInspectorModel(source: Fixture(clean: clean))
+        model.start()
+        try await wait { model.changes != nil }
+        if let path {
+            model.selection = path
+            try await wait { model.diffPhase == .ready }
+        }
+        return model
+    }
+
+    private func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<250 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(condition())
+    }
+
+    func testStepsThroughFilesInTheOutlinesOrderAndStopsAtTheEnds() async throws {
+        let model = try await model()
+        let order = model.filesInOrder.map(\.path)
+        XCTAssertEqual(Set(order), ["README.md", "Sources/App/Greeting.swift", "Sources/App/long.txt"])
+        XCTAssertNil(model.file(1), "nothing chosen, nowhere to step from")
+        model.selection = order[0]
+        XCTAssertNil(model.file(-1))
+        try await wait { model.diffPhase == .ready }
+        XCTAssertTrue(try XCTUnwrap(model.diff.hunks.first).patchText.hasPrefix("@@ -1,6 +1,7 @@ func example0()\n     let name"))
+        XCTAssertTrue(try XCTUnwrap(model.diff.hunks.first).patchText.contains("\n-    let count = 0\n+    let count = 1"))
+        model.stepFile(1); model.stepFile(1); model.stepFile(1)
+        XCTAssertEqual(model.selection, order[2])
+        model.stop()
+    }
+
+    func testTheWindowShowsAllOfALongDiffAndThePaneIsCappedAgainAfterwards() async throws {
+        let model = try await model(choosing: "Sources/App/long.txt")
+        XCTAssertEqual(model.diff.omittedRows, 5000 - PreparedDiff.rowCap)
+        model.showsWholeDiff = true
+        try await wait { model.diff.omittedRows == 0 }
+        XCTAssertEqual(model.diff.hunks.first?.rows.count, 5000)
+        model.showsWholeDiff = false
+        model.selection = "README.md"
+        model.selection = "Sources/App/long.txt"
+        try await wait { model.diff.omittedRows > 0 }
+        model.stop()
+    }
+
+    func testThePanelIsNamedForItsFileAndFollowsTheSelection() async throws {
+        let model = try await model(choosing: "README.md")
+        let panel = ChangeQuickLook().makePanel(model)
+        settle(panel)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertFalse(panel.canBecomeMain, "the app's own window stays the main one")
+        XCTAssertEqual(panel.title, "README.md")
+        XCTAssertEqual(panel.contentView?.frame.width, ChangeQuickLook.startSize.width)
+        model.selection = "Sources/App/Greeting.swift"
+        settle(panel)
+        XCTAssertEqual(panel.title, "Greeting.swift")
+        panel.close()
+        model.stop()
+    }
+
+    /// Pictures of the window, the list and a clean checkout, light and dark.
+    /// Never on screen, and only when CHANGES_RENDER_DIR names a folder.
+    func testRender() async throws {
+        guard let path = ProcessInfo.processInfo.environment["CHANGES_RENDER_DIR"] else { throw XCTSkip("set CHANGES_RENDER_DIR") }
+        let out = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        for (suffix, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let model = try await model(choosing: "Sources/App/Greeting.swift")
+            let panel = ChangeQuickLook().makePanel(model)
+            panel.appearance = NSAppearance(named: name)
+            settle(panel)
+            try png(try XCTUnwrap(panel.contentView)).write(to: out.appendingPathComponent("window-\(suffix).png"))
+            panel.close()
+            try column(model, name).write(to: out.appendingPathComponent("list-\(suffix).png"))
+            let clean = try await self.model(clean: true)
+            try column(clean, name).write(to: out.appendingPathComponent("clean-\(suffix).png"))
+            clean.stop(); model.stop()
+        }
+    }
+
+    private func column(_ model: ChangesInspectorModel, _ appearance: NSAppearance.Name) throws -> Data {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 800), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: appearance)
+        window.contentView = NSHostingView(rootView: ChangesInspectorView(model: model))
+        settle(window)
+        return try png(try XCTUnwrap(window.contentView))
+    }
+
+    private func settle(_ window: NSWindow) {
+        let end = Date().addingTimeInterval(0.8)
+        while Date() < end {
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+    }
+
+    private func png(_ view: NSView) throws -> Data {
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+}
