@@ -34,6 +34,9 @@ struct PreparedDiff: Equatable {
     var emptyReason: String?
     /// Rows left out past the cap.
     var omittedRows = 0
+    /// The width that shows the longest line whole. The rows are drawn only as
+    /// they are reached, so the scroll view cannot find it from them.
+    var contentWidth: CGFloat = 0
 
     /// The most rows the pane under the file list draws.
     static let rowCap = 3000
@@ -348,7 +351,24 @@ enum DiffPreparation {
             prepared.append(.init(id: index, header: hunk.header, rows: rows))
             if remaining <= 0 { break }
         }
-        return PreparedDiff(hunks: prepared, emptyReason: nil, omittedRows: omitted)
+        return PreparedDiff(hunks: prepared, emptyReason: nil, omittedRows: omitted, contentWidth: contentWidth(of: prepared))
+    }
+
+    /// Measures only the few lines that look longest: a long diff has too many to measure them all.
+    static func contentWidth(of hunks: [PreparedDiff.Hunk]) -> CGFloat {
+        let size = NSFont.preferredFont(forTextStyle: .callout).pointSize
+        let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        func columns(_ text: String) -> Int {
+            text.unicodeScalars.reduce(0) { $0 + ($1 == "\t" ? 4 : $1.isASCII ? 1 : 2) }
+        }
+        func widest(_ lines: [String]) -> CGFloat {
+            lines.map { (text: $0, columns: columns($0)) }.sorted { $0.columns > $1.columns }.prefix(8)
+                .map { ($0.text as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        }
+        let rows = widest(hunks.flatMap { $0.rows.map { String($0.text.characters) } }) + DiffRow.gutterWidth + DiffRow.trailingPadding
+        let headers = widest(hunks.map(\.header)) + DiffRows.headerPadding * 2
+        // A little over, so rounding never cuts the last character.
+        return max(rows, headers).rounded(.up) + 4
     }
 
     private static func color(for kind: CodeTokenKind) -> Color {
