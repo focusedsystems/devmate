@@ -1,3 +1,4 @@
+import AppKit
 import DevMateCore
 import DevMateGit
 import SwiftUI
@@ -181,8 +182,8 @@ struct DiffRows: View {
                     }
                 }
                 .frame(width: max(viewportWidth, diff.contentWidth), alignment: .leading)
+                .background { VisibleWidthReader { viewportWidth = $0 } }
             }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { viewportWidth = $0 }
             .background(Color(nsColor: .textBackgroundColor))
             .focusable()
             .focusEffectDisabled()
@@ -208,6 +209,54 @@ struct DiffRows: View {
     private func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+/// Tells how wide the visible part of the scroll view around it is. SwiftUI
+/// gives the whole width, scroll bars that always show included, so content
+/// made that wide would scroll sideways with nothing there.
+private struct VisibleWidthReader: NSViewRepresentable {
+    let changed: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> ReaderView { ReaderView() }
+
+    func updateNSView(_ view: ReaderView, context: Context) { view.changed = changed }
+
+    static func dismantleNSView(_ view: ReaderView, coordinator: ()) { view.stop() }
+
+    final class ReaderView: NSView {
+        var changed: ((CGFloat) -> Void)?
+        private weak var clip: NSClipView?
+        private var note: NSObjectProtocol?
+        private var last: CGFloat = -1
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil, let clip = enclosingScrollView?.contentView else { return }
+            self.clip = clip
+            clip.postsFrameChangedNotifications = true
+            note = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.report() }
+            }
+            report()
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func stop() {
+            if let note { NotificationCenter.default.removeObserver(note) }
+            note = nil
+        }
+
+        /// After the layout pass that brought the change, which must not change state itself.
+        private func report() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let width = self.clip?.bounds.width, width != self.last else { return }
+                self.last = width
+                self.changed?(width)
+            }
+        }
     }
 }
 

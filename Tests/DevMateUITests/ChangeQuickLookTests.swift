@@ -153,6 +153,10 @@ final class ChangeQuickLookTests: XCTestCase {
         }
         let (short, first) = try scroller("short")
         XCTAssertEqual(try XCTUnwrap(short.documentView).frame.width, short.contentView.bounds.width, accuracy: 1, "nothing to scroll to")
+        first.setContentSize(NSSize(width: 620, height: 300))
+        settle(first)
+        XCTAssertGreaterThan(short.contentView.bounds.width, 590)
+        XCTAssertEqual(try XCTUnwrap(short.documentView).frame.width, short.contentView.bounds.width, accuracy: 1, "follows the column's width")
         let (long, second) = try scroller(String(repeating: "x", count: 200) + "END", rows: 5)
         let document = try XCTUnwrap(long.documentView)
         XCTAssertGreaterThan(document.frame.width, 203 * 7)
