@@ -1,3 +1,4 @@
+import AppKit
 import DevMateCore
 import DevMateGit
 import SwiftUI
@@ -152,6 +153,7 @@ struct DiffRows: View {
     var paneFocus: FocusState<ChangesInspectorView.Pane?>.Binding
     var close: (() -> Void)?
     @State private var viewportWidth: CGFloat = 0
+    static let headerPadding: CGFloat = 10
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -162,7 +164,7 @@ struct DiffRows: View {
                             .font(.system(.callout, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, Self.headerPadding)
                             .padding(.vertical, 3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color(nsColor: .quaternaryLabelColor).opacity(0.25))
@@ -179,9 +181,9 @@ struct DiffRows: View {
                             .font(.callout).foregroundStyle(.secondary).padding(10)
                     }
                 }
-                .frame(minWidth: viewportWidth, alignment: .leading)
+                .frame(width: max(viewportWidth, diff.contentWidth), alignment: .leading)
+                .background { VisibleWidthReader { viewportWidth = $0 } }
             }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { viewportWidth = $0 }
             .background(Color(nsColor: .textBackgroundColor))
             .focusable()
             .focusEffectDisabled()
@@ -198,7 +200,7 @@ struct DiffRows: View {
             }
             .onChange(of: focus) { _, new in
                 guard new >= 0 else { return }
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("hunk-\(new)", anchor: .top) }
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("hunk-\(new)", anchor: .topLeading) }
             }
         }
         .accessibilityLabel("Diff")
@@ -210,8 +212,59 @@ struct DiffRows: View {
     }
 }
 
+/// Tells how wide the visible part of the scroll view around it is. SwiftUI
+/// gives the whole width, scroll bars that always show included, so content
+/// made that wide would scroll sideways with nothing there.
+private struct VisibleWidthReader: NSViewRepresentable {
+    let changed: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> ReaderView { ReaderView() }
+
+    func updateNSView(_ view: ReaderView, context: Context) { view.changed = changed }
+
+    static func dismantleNSView(_ view: ReaderView, coordinator: ()) { view.stop() }
+
+    final class ReaderView: NSView {
+        var changed: ((CGFloat) -> Void)?
+        private weak var clip: NSClipView?
+        private var note: NSObjectProtocol?
+        private var last: CGFloat = -1
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil, let clip = enclosingScrollView?.contentView else { return }
+            self.clip = clip
+            clip.postsFrameChangedNotifications = true
+            note = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.report() }
+            }
+            report()
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func stop() {
+            if let note { NotificationCenter.default.removeObserver(note) }
+            note = nil
+        }
+
+        /// After the layout pass that brought the change, which must not change state itself.
+        private func report() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let width = self.clip?.bounds.width, width != self.last else { return }
+                self.last = width
+                self.changed?(width)
+            }
+        }
+    }
+}
+
 struct DiffRow: View {
     let row: PreparedDiff.Row
+    private static let numberWidth: CGFloat = 38, numberPadding: CGFloat = 4, signWidth: CGFloat = 18
+    static let trailingPadding: CGFloat = 12
+    static var gutterWidth: CGFloat { (numberWidth + numberPadding) * 2 + signWidth }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -220,12 +273,12 @@ struct DiffRow: View {
             Text(sign)
                 .font(.system(.callout, design: .monospaced).weight(.semibold))
                 .foregroundStyle(signColor)
-                .frame(width: 18)
+                .frame(width: Self.signWidth)
             Text(row.text)
                 .font(.system(.callout, design: .monospaced))
                 .foregroundStyle(row.kind == .note ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.trailing, 12)
+                .padding(.trailing, Self.trailingPadding)
             Spacer(minLength: 0)
         }
         .padding(.vertical, 1)
@@ -239,8 +292,8 @@ struct DiffRow: View {
         Text(value.map(String.init) ?? "")
             .font(.system(.caption, design: .monospaced))
             .foregroundStyle(.secondary)
-            .frame(width: 38, alignment: .trailing)
-            .padding(.trailing, 4)
+            .frame(width: Self.numberWidth, alignment: .trailing)
+            .padding(.trailing, Self.numberPadding)
     }
 
     private var sign: String {

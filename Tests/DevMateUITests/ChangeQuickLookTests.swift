@@ -132,6 +132,44 @@ final class ChangeQuickLookTests: XCTestCase {
         XCTAssertEqual(try height(showsBottom: false), shown, accuracy: 1)
     }
 
+    func testALongLineScrollsSideways() throws {
+        func scroller(_ line: String, rows: Int = 200, name: String? = nil) throws -> (NSScrollView, NSWindow) {
+            // The long line is far down, where no row is drawn yet.
+            let text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1,\(rows) @@\n"
+                + (1..<rows).map { "+line \($0)\n" }.joined() + "+\(line)\n"
+            let diff = DiffPreparation.prepare(text, file: ChangedFile(path: "a.txt", status: .modified))
+            struct Host: View {
+                let diff: PreparedDiff
+                @FocusState var focus: ChangesInspectorView.Pane?
+                var body: some View { DiffRows(diff: diff, focus: -1, paneFocus: $focus) }
+            }
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentView = NSHostingView(rootView: Host(diff: diff))
+            settle(window)
+            func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
+            return (try XCTUnwrap(find(try XCTUnwrap(window.contentView))), window)
+        }
+        let (short, first) = try scroller("short")
+        XCTAssertEqual(try XCTUnwrap(short.documentView).frame.width, short.contentView.bounds.width, accuracy: 1, "nothing to scroll to")
+        first.setContentSize(NSSize(width: 620, height: 300))
+        settle(first)
+        XCTAssertGreaterThan(short.contentView.bounds.width, 590)
+        XCTAssertEqual(try XCTUnwrap(short.documentView).frame.width, short.contentView.bounds.width, accuracy: 1, "follows the column's width")
+        let (long, second) = try scroller(String(repeating: "x", count: 200) + "END", rows: 5)
+        let document = try XCTUnwrap(long.documentView)
+        XCTAssertGreaterThan(document.frame.width, 203 * 7)
+        let (deep, third) = try scroller(String(repeating: "x", count: 200) + "END")
+        XCTAssertEqual(try XCTUnwrap(deep.documentView).frame.width, document.frame.width, accuracy: 1, "known before the row is drawn")
+        if let path = ProcessInfo.processInfo.environment["CHANGES_RENDER_DIR"] {
+            document.scroll(NSPoint(x: document.frame.width, y: 0))
+            settle(second)
+            try png(try XCTUnwrap(second.contentView)).write(to: URL(fileURLWithPath: path).appendingPathComponent("sideways.png"))
+        }
+        withExtendedLifetime((first, third)) {}
+    }
+
     func testTheLightboxStepsThroughTheListedCommits() async throws {
         let source = Fixture(clean: true)
         let commits = try await source.changes(scope: .allChanges).recentCommits
