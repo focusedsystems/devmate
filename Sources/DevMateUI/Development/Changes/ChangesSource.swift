@@ -7,6 +7,8 @@ import Foundation
 public protocol ChangesSource: Sendable {
     func changes(scope: ChangeScope) async throws -> BranchChanges
     func diff(of file: ChangedFile, in changes: BranchChanges) async throws -> String
+    /// One of the listed commits in full.
+    func commit(_ sha: String) async throws -> CommitDetail
     /// Folders whose file events mean the changes may have moved. Empty for a source that never changes.
     func watchedFolders() async -> [String]
     /// Where the checkout is. A checkout on another Mac has no file events,
@@ -17,6 +19,10 @@ public protocol ChangesSource: Sendable {
 
 public extension ChangesSource {
     var place: ChangesPlace { .thisMac }
+
+    func commit(_ sha: String) async throws -> CommitDetail {
+        throw RepoError.gitFailed(command: "show", message: "Commits cannot be opened here.")
+    }
 }
 
 /// Which Mac a checkout is on.
@@ -62,6 +68,8 @@ public struct RemoteChangesSource: ChangesSource {
         try await reader.diff(of: file, in: changes)
     }
 
+    public func commit(_ sha: String) async throws -> CommitDetail { try await reader.commitDetail(sha) }
+
     public func watchedFolders() async -> [String] { [] }
 
     public var place: ChangesPlace { .remote(reader.checkout.displayName) }
@@ -89,6 +97,8 @@ public struct GitChangesSource: ChangesSource {
     public func diff(of file: ChangedFile, in changes: BranchChanges) async throws -> String {
         try await copy.diff(of: file, in: changes)
     }
+
+    public func commit(_ sha: String) async throws -> CommitDetail { try await copy.commitDetail(sha) }
 
     public func watchedFolders() async -> [String] {
         var folders = [folder]
