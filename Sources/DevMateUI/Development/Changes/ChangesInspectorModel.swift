@@ -75,13 +75,16 @@ public final class ChangesInspectorModel: ObservableObject {
     var showsWholeDiff = false {
         didSet { if showsWholeDiff, !oldValue, diff.omittedRows > 0 { loadDiff(quiet: true) } }
     }
+    /// Whether the Quick Look window is open. It has the diff then, and the pane under the list does not.
+    @Published var quickLookIsOpen = false
+    var diffIsElsewhere: Bool { quickLookIsOpen && selectedFile != nil }
     /// The hunk the navigation last moved to.
     @Published var hunkIndex = -1
 
     /// Which Mac the checkout is on.
     @Published public private(set) var place: ChangesPlace
 
-    private var source: ChangesSource
+    private(set) var source: ChangesSource
     private var watcher: ChangesWatcher?
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?

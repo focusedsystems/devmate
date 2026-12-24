@@ -11,6 +11,10 @@ struct ResizableSplit<Top: View, Bottom: View>: View {
     @State private var chosen: Double?
     @State private var dragStart: Double?
     @State private var live: Double?
+    /// Without the bottom pane the top one has the whole height, and the divider keeps its place for when it returns.
+    let showsBottom: Bool
+    /// Follows the place of the bottom pane, whether it is shown or not.
+    let place: ChangesPaneAnchor?
     let top: Top
     let bottom: Bottom
 
@@ -18,7 +22,10 @@ struct ResizableSplit<Top: View, Bottom: View>: View {
     static var minimumPane: CGFloat { 120 }
     private static var handle: CGFloat { 9 }
 
-    init(@ViewBuilder top: () -> Top, @ViewBuilder bottom: () -> Bottom) {
+    init(showsBottom: Bool = true, place: ChangesPaneAnchor? = nil,
+         @ViewBuilder top: () -> Top, @ViewBuilder bottom: () -> Bottom) {
+        self.showsBottom = showsBottom
+        self.place = place
         self.top = top()
         self.bottom = bottom()
     }
@@ -36,9 +43,16 @@ struct ResizableSplit<Top: View, Bottom: View>: View {
             let fraction = Self.clamped(live ?? chosen ?? stored, height: height)
             let topHeight = max(0, (height - Self.handle) * fraction)
             VStack(spacing: 0) {
-                top.frame(height: topHeight)
-                divider(height: height, fraction: fraction)
-                bottom.frame(maxHeight: .infinity)
+                top.frame(height: showsBottom ? topHeight : height)
+                if showsBottom {
+                    divider(height: height, fraction: fraction)
+                    bottom.frame(maxHeight: .infinity)
+                }
+            }
+            .background(alignment: .bottom) {
+                if let place {
+                    ChangesPaneAnchorView(anchor: place).frame(height: max(0, height - Self.handle - topHeight))
+                }
             }
         }
     }

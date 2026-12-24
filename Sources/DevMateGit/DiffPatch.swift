@@ -142,9 +142,14 @@ public enum DiffParser {
                 if candidate.hasPrefix("@@ ") || candidate.hasPrefix("diff --git ") { break }
                 header.append(candidate)
                 if candidate.hasPrefix("--- ") {
-                    oldPath = String(candidate.dropFirst(4))
+                    oldPath = fileName(candidate.dropFirst(4))
                 } else if candidate.hasPrefix("+++ ") {
-                    newPath = String(candidate.dropFirst(4))
+                    newPath = fileName(candidate.dropFirst(4))
+                } else if oldPath.isEmpty, candidate.hasPrefix("rename from ") {
+                    // A rename with no changed line has only these to name it.
+                    oldPath = "a/" + candidate.dropFirst("rename from ".count)
+                } else if newPath.isEmpty, candidate.hasPrefix("rename to ") {
+                    newPath = "b/" + candidate.dropFirst("rename to ".count)
                 }
                 index += 1
             }
@@ -165,6 +170,12 @@ public enum DiffParser {
             files.append(file)
         }
         return DiffPatch(files: files)
+    }
+
+    /// Git ends a name that has a space in it with a tab.
+    private static func fileName(_ text: Substring) -> String {
+        guard !text.hasPrefix("\""), let tab = text.lastIndex(of: "\t") else { return String(text) }
+        return String(text[..<tab])
     }
 
     /// Parse hunks that arrive without any `diff --git` header — the shape of

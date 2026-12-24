@@ -275,6 +275,8 @@ struct DiffRow: View {
 /// none or only uncommitted work is shown, the checkout's latest ones.
 struct ChangeSummaryView: View {
     let changes: BranchChanges
+    @Environment(\.openCommit) private var openCommit
+    @State private var chosen: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -292,16 +294,39 @@ struct ChangeSummaryView: View {
                                        description: Text("Nothing is committed yet. Choose a file to see its diff."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(commits, id: \.sha) { commit in
+                List(commits, id: \.sha, selection: $chosen) { commit in
                     ViewThatFits(in: .horizontal) {
                         CommitRow(commit: commit, narrow: false)
                         CommitRow(commit: commit, narrow: true)
                     }
+                    .contentShape(Rectangle())
+                    // One click opens it, and leaves the row chosen for when it closes.
+                    .simultaneousGesture(TapGesture().onEnded { open(commit) })
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { open(commit) }
                 }
                 .listStyle(.inset)
+                .onKeyPress(keys: [.return, .space], phases: .down) { _ in
+                    guard let commit = commits.first(where: { $0.sha == chosen }) else { return .ignored }
+                    open(commit)
+                    return .handled
+                }
+                .contextMenu(forSelectionType: String.self) { shas in
+                    if let commit = commits.first(where: { shas.contains($0.sha) }) {
+                        Button("Open Commit") { open(commit) }
+                        Divider()
+                        Button("Copy SHA") { DevWeb.copy(commit.sha) }
+                        Button("Copy Subject") { DevWeb.copy(commit.subject) }
+                    }
+                }
                 .accessibilityLabel(showsOwn ? "Commits on this branch" : "Recent commits")
             }
         }
+    }
+
+    private func open(_ commit: RepoCommit) {
+        chosen = commit.sha
+        openCommit?(commit, of: commits)
     }
 
     private var showsOwn: Bool { changes.scope == .allChanges && !changes.commits.isEmpty }

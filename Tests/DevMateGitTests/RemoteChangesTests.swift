@@ -101,6 +101,94 @@ final class RemoteChangesTests: XCTestCase {
                                                           compareTo: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", mark: "m"))
     }
 
+    // MARK: One commit in full
+
+    func testACommitReadsTheSameHereAndOverSSH() async throws {
+        try write("keep.txt", "one\ntwo\nthree\n")
+        try write("it's new.txt", "hello\n")
+        try shell("git", "mv", "old.txt", "moved.txt")
+        try shell("git", "add", ".")
+        try shell("git", "commit", "-q", "-m", "Add a third line", "-m", "Because two were not enough.\n\nSecond paragraph.")
+        try shell("git", "tag", "v1")
+        try shell("git", "remote", "add", "origin", "https://github.com/example/service.git")
+        let sha = try shell("git", "rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        let here = try await GitWorkingCopy(path: folder.path).commitDetail(sha)
+        XCTAssertEqual(here.commit.sha, sha)
+        XCTAssertEqual(here.commit.subject, "Add a third line")
+        XCTAssertEqual(here.body, "Because two were not enough.\n\nSecond paragraph.")
+        XCTAssertEqual(here.committer, "Example Person")
+        XCTAssertNotNil(here.committedAt)
+        XCTAssertEqual(here.parents.count, 1)
+        XCTAssertTrue(here.refs.contains("tag: v1"), "\(here.refs)")
+        XCTAssertEqual(here.webAddress, "https://github.com/example/service/commit/\(sha)")
+        XCTAssertFalse(here.isCut)
+        let patch = DiffParser.parse(here.diff)
+        XCTAssertEqual(Set(patch.files.map(\.displayPath)), ["keep.txt", "it's new.txt", "moved.txt"])
+        let there = try await reader().commitDetail(sha)
+        XCTAssertEqual(there.diff.trimmingCharacters(in: .newlines), here.diff.trimmingCharacters(in: .newlines))
+        var same = there
+        same.diff = here.diff
+        XCTAssertEqual(same, here)
+    }
+
+    func testNamesWithSpacesAreReadWhole() {
+        let files = DiffParser.parse("""
+        diff --git a/my notes.txt b/my notes.txt
+        --- a/my notes.txt\t
+        +++ b/my notes.txt\t
+        @@ -1 +1 @@
+        -a
+        +b
+        diff --git a/old name.txt b/new name.txt
+        similarity index 100%
+        rename from old name.txt
+        rename to new name.txt
+        """).files
+        XCTAssertEqual(files.map(\.displayPath), ["my notes.txt", "new name.txt"])
+    }
+
+    func testAFirstCommitAndAMergeBothHaveADiff() async throws {
+        let first = try shell("git", "rev-list", "--max-parents=0", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        let start = try await GitWorkingCopy(path: folder.path).commitDetail(first)
+        XCTAssertEqual(start.parents, [])
+        XCTAssertEqual(DiffParser.parse(start.diff).files.count, 3)
+        try write("side.txt", "side\n")
+        try shell("git", "add", "."); try shell("git", "commit", "-q", "-m", "Side")
+        try shell("git", "checkout", "-q", "main")
+        try shell("git", "merge", "-q", "--no-ff", "-m", "Merge the side", "feature")
+        let merge = try await reader().commitDetail(try shell("git", "rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines))
+        XCTAssertEqual(merge.parents.count, 2)
+        XCTAssertEqual(DiffParser.parse(merge.diff).files.map(\.displayPath), ["side.txt"])
+    }
+
+    func testOnlyAnObjectNameIsEverHandedToGit() async {
+        for sha in ["", "HEAD", "--output=/tmp/x", "abc", "ABCDEF1234", "abcdef1; rm -rf ~"] {
+            XCTAssertNil(RemoteChangesScript.commitArguments(for: RemoteCheckout(alias: "mac", folder: "/r"), sha: sha, mark: "m"), sha)
+            do { _ = try await GitWorkingCopy(path: folder.path).commitDetail(sha); XCTFail(sha) } catch {}
+        }
+        do { _ = try await reader().commitDetail(String(repeating: "a", count: 40)); XCTFail("no such commit") } catch {}
+    }
+
+    func testACommitWithholdsWhatTheAppMustNotShow() async throws {
+        try write("private/notes.txt", "secret\n"); try write("open.txt", "fine\n")
+        try shell("git", "add", "."); try shell("git", "commit", "-q", "-m", "Both")
+        let sha = try shell("git", "rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        let withheld = WithheldPaths(folderNames: ["private"])
+        var remote = reader()
+        remote.withheld = withheld
+        for detail in [try await GitWorkingCopy(path: folder.path, withheld: withheld).commitDetail(sha), try await remote.commitDetail(sha)] {
+            XCTAssertFalse(detail.diff.contains("secret"))
+            XCTAssertTrue(detail.diff.contains("fine"))
+        }
+    }
+
+    func testCommitPagesOnBothHosts() {
+        let azure = ["dev", "azure", "com"].joined(separator: ".")
+        XCTAssertEqual(RemoteAddress(url: "https://\(azure)/example/My%20Project/_git/service")?.commitAddress("abc1234"),
+                       "https://\(azure)/example/My%20Project/_git/service/commit/abc1234")
+        XCTAssertNil(RemoteAddress(url: "https://git.example.com/a/b.git"))
+    }
+
     // MARK: Parsing
 
     func testParsesSectionsAndRejectsAnAnswerCutShort() {

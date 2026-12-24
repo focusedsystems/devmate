@@ -521,7 +521,7 @@ public struct RemoteGitReader: Sendable {
         }
     }
 
-    private func run(_ arguments: [String], limit: Int) async throws -> String {
+    func run(_ arguments: [String], limit: Int) async throws -> String {
         let ssh = ssh, timeout = timeout, transport = transport, name = checkout.displayName
         let output = await withCheckedContinuation { (continuation: CheckedContinuation<BoundedCommand.Output?, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {

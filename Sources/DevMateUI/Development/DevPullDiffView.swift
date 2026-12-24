@@ -7,7 +7,13 @@ import SwiftUI
 struct DevPullDiffFile: View {
     let file: DiffFile
     let layout: DiffLayout
-    @State private var isExpanded = true
+    @State private var isExpanded: Bool
+
+    init(file: DiffFile, layout: DiffLayout, startsExpanded: Bool = true) {
+        self.file = file
+        self.layout = layout
+        _isExpanded = State(initialValue: startsExpanded)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

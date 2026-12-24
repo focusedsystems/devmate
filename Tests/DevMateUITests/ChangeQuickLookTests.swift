@@ -33,6 +33,18 @@ final class ChangeQuickLookTests: XCTestCase {
             }.joined()
         }
         func watchedFolders() async -> [String] { [] }
+        func commit(_ sha: String) async throws -> CommitDetail {
+            let all = try await changes(scope: .allChanges)
+            guard let commit = all.recentCommits.first(where: { $0.sha == sha }), sha != "3" else {
+                throw RepoError.gitFailed(command: "show", message: "gone")
+            }
+            let diffs = try await [all.files.last ?? ChangedFile(path: "Sources/App/long.txt", status: .added),
+                                   ChangedFile(path: "Sources/App/Greeting.swift", status: .modified)].asyncMap { try await diff(of: $0, in: all) }
+            return CommitDetail(commit: commit, body: "Greets each example by name, so a log line says which one it came from.\n\nThe count starts at one.",
+                                committer: "Example Reviewer", committedAt: commit.date, parents: ["0123456789abcdef"],
+                                refs: ["HEAD -> main", "tag: v1"], diff: diffs.reversed().joined(),
+                                webAddress: "https://example.com/commit/\(sha)")
+        }
     }
 
     private func model(choosing path: String? = nil, clean: Bool = false) async throws -> ChangesInspectorModel {
@@ -94,6 +106,61 @@ final class ChangeQuickLookTests: XCTestCase {
         model.stop()
     }
 
+    func testTheDiffIsInOnePlaceAtATime() async throws {
+        let model = try await model(choosing: "README.md")
+        XCTAssertFalse(model.diffIsElsewhere)
+        model.quickLookIsOpen = true
+        XCTAssertTrue(model.diffIsElsewhere, "the window has it, not the pane under the list")
+        model.selection = nil
+        XCTAssertFalse(model.diffIsElsewhere, "with no file chosen the pane has the commits")
+        model.stop()
+    }
+
+    func testTheDiffsPlaceStaysKnownWhileItsPaneIsAway() throws {
+        func height(showsBottom: Bool) throws -> CGFloat {
+            let anchor = ChangesPaneAnchor()
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: ResizableSplit(showsBottom: showsBottom, place: anchor) { Color.gray } bottom: { Color.blue })
+            settle(window)
+            XCTAssertTrue(anchor.window === window)
+            return try XCTUnwrap(anchor.view).frame.height
+        }
+        let shown = try height(showsBottom: true)
+        XCTAssertGreaterThan(shown, 250)
+        XCTAssertLessThan(shown, 400)
+        XCTAssertEqual(try height(showsBottom: false), shown, accuracy: 1)
+    }
+
+    func testTheLightboxStepsThroughTheListedCommits() async throws {
+        let source = Fixture(clean: true)
+        let commits = try await source.changes(scope: .allChanges).recentCommits
+        let model = CommitLightboxModel(commits: commits, showing: commits[1].sha, source: source)
+        XCTAssertEqual(model.index, 1)
+        model.step(-1)
+        XCTAssertFalse(model.canStep(-1))
+        model.step(-1)
+        try await wait { if case .ready = model.phase { true } else { false } }
+        guard case .ready(let detail, let patch) = model.phase else { return XCTFail("not read") }
+        XCTAssertEqual(detail.commit.sha, commits[0].sha, "the last commit asked for is the one shown")
+        XCTAssertEqual(patch.files.map(\.displayPath), ["Sources/App/Greeting.swift", "Sources/App/long.txt"])
+        model.step(1); model.step(1)
+        try await wait { if case .failed = model.phase { true } else { false } }
+        model.step(1)
+        try await wait { if case .ready = model.phase { true } else { false } }
+    }
+
+    func testThePaneIsMeasuredOnlyWhileItsWindowIsOnScreen() {
+        let anchor = ChangesPaneAnchor()
+        XCTAssertNil(anchor.screenFrame)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Color.clear.background { ChangesPaneAnchorView(anchor: anchor) })
+        settle(window)
+        XCTAssertTrue(anchor.window === window)
+        XCTAssertNil(anchor.screenFrame, "never shown, so there is nothing to grow out of")
+    }
+
     /// Pictures of the window, the list and a clean checkout, light and dark.
     /// Never on screen, and only when CHANGES_RENDER_DIR names a folder.
     func testRender() async throws {
@@ -108,9 +175,19 @@ final class ChangeQuickLookTests: XCTestCase {
             try png(try XCTUnwrap(panel.contentView)).write(to: out.appendingPathComponent("window-\(suffix).png"))
             panel.close()
             try column(model, name).write(to: out.appendingPathComponent("list-\(suffix).png"))
+            model.quickLookIsOpen = true
+            try column(model, name).write(to: out.appendingPathComponent("list-window-open-\(suffix).png"))
             let clean = try await self.model(clean: true)
             try column(clean, name).write(to: out.appendingPathComponent("clean-\(suffix).png"))
             clean.stop(); model.stop()
+            let source = Fixture(clean: true)
+            let commits = try await source.changes(scope: .allChanges).recentCommits
+            let box = CommitLightboxModel(commits: commits, showing: commits[1].sha, source: source)
+            try await wait { if case .ready = box.phase { true } else { false } }
+            let light = CommitLightbox().makePanel(box, frame: NSRect(x: 0, y: 0, width: 1400, height: 900), corner: CommitLightbox.windowCorner)
+            light.appearance = NSAppearance(named: name)
+            settle(light)
+            try png(try XCTUnwrap(light.contentView)).write(to: out.appendingPathComponent("commit-\(suffix).png"))
         }
     }
 
@@ -135,5 +212,13 @@ final class ChangeQuickLookTests: XCTestCase {
         let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: rep)
         return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+}
+
+private extension Array where Element: Sendable {
+    func asyncMap<T>(_ body: (Element) async throws -> T) async rethrows -> [T] {
+        var result: [T] = []
+        for element in self { result.append(try await body(element)) }
+        return result
     }
 }

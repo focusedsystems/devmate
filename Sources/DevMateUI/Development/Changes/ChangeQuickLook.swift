@@ -11,17 +11,50 @@ final class ChangeQuickLook {
     private var panel: ChangeQuickLookPanel?
     private weak var model: ChangesInspectorModel?
     private var notes: [NSObjectProtocol] = []
+    /// The pane the window grew out of, and goes back into.
+    private weak var anchor: ChangesPaneAnchor?
+    /// Where the window comes to rest while it is still growing.
+    private var opening = false
+    private var closing = false
 
+    static let duration = 0.28
     private static let frameName = "DevMateChangesQuickLook"
     static let startSize = NSSize(width: 960, height: 720)
 
-    var isShowing: Bool { panel?.isVisible == true }
+    var isShowing: Bool { panel?.isVisible == true && !closing }
 
-    func toggle(_ model: ChangesInspectorModel) {
-        if isShowing { close() } else if model.selectedFile != nil { show(model) }
+    func toggle(_ model: ChangesInspectorModel, from anchor: ChangesPaneAnchor) {
+        if isShowing { close() } else if model.selectedFile != nil { show(model, from: anchor) }
     }
 
-    func close() { panel?.close() }
+    /// Shrinks the window back into the pane it came from. With the pane gone,
+    /// or for a person who asks for less motion, it fades where it is.
+    func close(animated: Bool = true) {
+        guard let panel else { return }
+        guard !closing else {
+            if !animated { panel.finish() }
+            return
+        }
+        // The pane has its diff back before the window shrinks into it.
+        model?.quickLookIsOpen = false
+        // Closed while it was still growing, its last size is the one to keep.
+        if !opening { panel.saveFrame(usingName: Self.frameName) }
+        guard animated, panel.isVisible else { panel.finish(); return }
+        closing = true
+        panel.ignoresMouseEvents = true
+        if panel.isKeyWindow { anchor?.window?.makeKey() }
+        let target = Self.reducesMotion ? nil : anchor?.screenFrame
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = target == nil ? 0.15 : Self.duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            if let target { panel.animator().setFrame(target, display: true) }
+            panel.animator().alphaValue = 0
+        } completionHandler: {
+            MainActor.assumeIsolated { panel.finish() }
+        }
+    }
+
+    private static var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// Without showing it, so a test can draw it.
     func makePanel(_ model: ChangesInspectorModel) -> ChangeQuickLookPanel {
@@ -37,6 +70,7 @@ final class ChangeQuickLook {
         let host = NSHostingController(rootView: ChangeQuickLookView(model: model, title: { [weak panel] file in
             panel?.title = file.map { ($0.path as NSString).lastPathComponent } ?? "Changes"
         }, close: { [weak panel] in panel?.close() }))
+        panel.animationBehavior = .none
         // The window keeps the size the person gives it, whatever the diff's width.
         host.sizingOptions = []
         panel.contentViewController = host
@@ -44,7 +78,9 @@ final class ChangeQuickLook {
         return panel
     }
 
-    private func show(_ model: ChangesInspectorModel) {
+    private func show(_ model: ChangesInspectorModel, from anchor: ChangesPaneAnchor) {
+        // One still on its way out goes at once.
+        panel?.finish()
         let screen = NSApp.keyWindow?.screen ?? NSScreen.main
         let panel = makePanel(model)
         self.panel = panel
@@ -54,8 +90,24 @@ final class ChangeQuickLook {
                                   width: Self.startSize.width, height: Self.startSize.height), display: false)
         }
         model.showsWholeDiff = true
+        self.anchor = anchor
+        panel.animateClose = { [weak self] in self?.close() }
         observe(panel)
+        let rest = panel.frame
+        let start = Self.reducesMotion ? nil : anchor.screenFrame
+        if let start { panel.setFrame(start, display: false) }
+        panel.alphaValue = 0
         panel.orderFront(nil)
+        model.quickLookIsOpen = true
+        opening = true
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = start == nil ? 0.15 : Self.duration
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
+            if start != nil { panel.animator().setFrame(rest, display: true) }
+            panel.animator().alphaValue = 1
+        } completionHandler: { [weak self, weak panel] in
+            MainActor.assumeIsolated { if let self, let panel, self.panel === panel { self.opening = false } }
+        }
     }
 
     private func observe(_ panel: NSPanel) {
@@ -73,11 +125,12 @@ final class ChangeQuickLook {
     }
 
     private func closed() {
-        panel?.saveFrame(usingName: Self.frameName)
+        (opening, closing) = (false, false)
         notes.forEach(NotificationCenter.default.removeObserver)
         notes = []
         model?.setQuickLookActive(false)
         model?.showsWholeDiff = false
+        model?.quickLookIsOpen = false
         panel = nil
     }
 }
@@ -85,6 +138,21 @@ final class ChangeQuickLook {
 final class ChangeQuickLookPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// Set while the window is shown: every way of closing it, the red button
+    /// included, goes through it, and it ends with ``finish()``.
+    var animateClose: (() -> Void)?
+
+    override func close() {
+        if let animateClose { animateClose() } else { super.close() }
+    }
+
+    /// Closes it at once. Safe to call again.
+    func finish() {
+        guard animateClose != nil else { return }
+        animateClose = nil
+        super.close()
+    }
 
     /// ⌘W and ⌘Y close this window. They are taken here because an app's own
     /// ⌘W can mean something else, such as closing the lane behind it.

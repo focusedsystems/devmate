@@ -18,6 +18,8 @@ public struct ChangesInspectorView: View {
     private let refreshToken: Int
     @Environment(\.appearsActive) private var appearsActive
     @State private var quickLook = ChangeQuickLook()
+    @State private var lightbox = CommitLightbox()
+    @State private var anchor = ChangesPaneAnchor()
 
     /// The checkout at `folder`, read with git on this Mac.
     /// - Parameters:
@@ -68,8 +70,11 @@ public struct ChangesInspectorView: View {
         .clipped()
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { model.setActive(appearsActive); model.start() }
-        .onDisappear { quickLook.close(); model.stop() }
-        .environment(\.changeQuickLook, ChangeQuickLookAction { quickLook.toggle(model) } isShowing: { quickLook.isShowing })
+        .onDisappear { quickLook.close(animated: false); lightbox.close(animated: false); model.stop() }
+        .environment(\.changeQuickLook, ChangeQuickLookAction { quickLook.toggle(model, from: anchor) } isShowing: { quickLook.isShowing })
+        .environment(\.openCommit, OpenCommitAction { commit, all in
+            lightbox.show(commit, of: all, source: model.source, over: anchor.window)
+        })
         .onChange(of: appearsActive) { _, active in model.setActive(active) }
         .onChange(of: checkout) { _, new in
             if let new { model.use(new.source(base: base)) }
@@ -118,16 +123,36 @@ public struct ChangesInspectorView: View {
                 if changes.recentCommits.isEmpty {
                     quiet(changes)
                 } else {
-                    ResizableSplit { quiet(changes) } bottom: { ChangeSummaryView(changes: changes) }
+                    ResizableSplit(place: anchor) { quiet(changes) } bottom: {
+                        ChangeSummaryView(changes: changes)
+                    }
                 }
             } else {
-                ResizableSplit {
+                // One place for the diff at a time: while the Quick Look window
+                // has it, the list has the whole column.
+                ResizableSplit(showsBottom: !model.diffIsElsewhere, place: anchor) {
                     ChangedFilesPane(model: model, changes: changes, focus: $focus)
                 } bottom: {
                     ChangeDetailPane(model: model, changes: changes, focus: $focus)
                 }
+                .background { if model.diffIsElsewhere { windowShortcuts } }
+                .onChange(of: model.diffIsElsewhere) { _, elsewhere in
+                    if elsewhere, focus == .diff { focus = .list }
+                }
             }
         }
+    }
+
+    /// The keys the diff pane's buttons answer, kept while the pane is away.
+    private var windowShortcuts: some View {
+        VStack {
+            Button("Close Quick Look") { quickLook.close() }.keyboardShortcut("y", modifiers: .command)
+            Button("Previous Change") { model.stepHunk(-1) }.keyboardShortcut(.upArrow, modifiers: [.control, .command])
+            Button("Next Change") { model.stepHunk(1) }.keyboardShortcut(.downArrow, modifiers: [.control, .command])
+        }
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func quiet(_ changes: BranchChanges) -> some View {

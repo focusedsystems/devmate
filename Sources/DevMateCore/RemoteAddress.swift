@@ -41,4 +41,23 @@ public struct RemoteAddress: Equatable, Sendable {
             return nil
         }
     }
+
+    /// The page the host has for a commit, once it has been pushed.
+    public func commitAddress(_ sha: String) -> String? {
+        var parts = URLComponents()
+        parts.scheme = "https"
+        switch provider {
+        case .github:
+            parts.host = "github.com"
+            parts.path = "/\(remote)/commit/\(sha)"
+        case .azureDevOps:
+            let names = remote.split(separator: "/", maxSplits: 1).map(String.init)
+            guard names.count == 2 else { return nil }
+            parts.host = ["dev", "azure", "com"].joined(separator: ".")
+            parts.path = "/\(owner)/\(names[0])/_git/\(names[1])/commit/\(sha)"
+        default:
+            return nil
+        }
+        return parts.string
+    }
 }
