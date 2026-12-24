@@ -131,6 +131,23 @@ final class RemoteChangesTests: XCTestCase {
         XCTAssertEqual(same, here)
     }
 
+    func testReadingACommitRunsNothingTheRepositoryConfigures() async throws {
+        try write(".gitattributes", "*.txt diff=custom\n"); try write("open.txt", "fine\n")
+        try shell("git", "add", "."); try shell("git", "commit", "-q", "-m", "Attributes")
+        let ran = folder.appendingPathComponent("ran.log")
+        let program = folder.appendingPathComponent("program.sh")
+        try "#!/bin/sh\necho ran >> '\(ran.path)'\ncat \"$1\"\n".write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        try shell("git", "config", "diff.custom.textconv", program.path)
+        try shell("git", "config", "diff.external", program.path)
+        try shell("git", "config", "log.showSignature", "true")
+        try shell("git", "config", "gpg.program", program.path)
+        let sha = try shell("git", "rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        let here = try await GitWorkingCopy(path: folder.path).commitDetail(sha)
+        XCTAssertTrue(here.diff.contains("+fine"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path))
+    }
+
     func testNamesWithSpacesAreReadWhole() {
         let files = DiffParser.parse("""
         diff --git a/my notes.txt b/my notes.txt

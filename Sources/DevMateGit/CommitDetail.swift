@@ -41,7 +41,8 @@ public struct CommitDetail: Sendable, Equatable {
 
     /// Fields split by US (0x1f), with RS (0x1e) between them and the diff.
     static let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%cn%x1f%cI%x1f%P%x1f%D%x1f%b%x1e"
-    static let showOptions = ["--no-color", "-M", "--diff-merges=first-parent", "--patch", "--format=\(format)"]
+    /// Nothing the repository configures is run: no diff or text conversion program, no signature check.
+    static let showOptions = ["--no-ext-diff", "--no-textconv", "--no-show-signature", "--no-color", "-M", "--diff-merges=first-parent", "--patch", "--format=\(format)"]
 
     /// A full or short object name, the only thing a read is given.
     static func isObjectName(_ sha: String) -> Bool {
@@ -111,7 +112,7 @@ extension RemoteChangesScript {
         \(filterGuard)
         mark origin; g config --get remote.origin.url 2>/dev/null
         mark commit
-        g show --no-ext-diff --no-textconv --no-show-signature \(CommitDetail.showOptions.map(RemoteShell.quote).joined(separator: " ")) \\
+        g show \(CommitDetail.showOptions.map(RemoteShell.quote).joined(separator: " ")) \\
           "$sha" 2>/dev/null | head -c \(CommitDetail.diffByteLimit + 256 * 1024)
         mark end
         """
