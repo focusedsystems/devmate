@@ -63,7 +63,7 @@ struct DevPullDetailView: View {
                             if kind == .comment {
                                 await run(.comment(text), marker: "comment")
                             } else if let detail {
-                                await run(.requestChanges(text, headSHA: detail.headSHA, baseRef: detail.baseRef),
+                                await run(.requestChanges(text, headSHA: detail.headSHA, baseRef: detail.baseRef, baseSHA: detail.baseSHA),
                                           marker: "changes")
                             }
                         }
@@ -527,13 +527,13 @@ struct DevPullDetailView: View {
             switch item {
             case .approve:
                 guard let detail else { return }
-                await run(.approve(headSHA: detail.headSHA, baseRef: detail.baseRef), marker: "approve")
+                await run(.approve(headSHA: detail.headSHA, baseRef: detail.baseRef, baseSHA: detail.baseSHA), marker: "approve")
             case .ready: await run(.markReady, marker: "draft")
             case .draft: await run(.convertToDraft, marker: "draft")
             case .close: await run(.close, marker: "close")
             case .merge(let method):
                 guard let detail else { return }
-                await run(.merge(method, headSHA: detail.headSHA, baseRef: detail.baseRef), marker: "merge")
+                await run(.merge(method, headSHA: detail.headSHA, baseRef: detail.baseRef, baseSHA: detail.baseSHA), marker: "merge")
             }
         }
     }

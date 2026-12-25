@@ -336,23 +336,38 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
         }
     }
 
+    /// Refuses an action when the base branch no longer holds the commit the
+    /// pull request was compared with, as after a force push. GitHub's own
+    /// record of the base commit does not follow the branch, so the branch
+    /// itself is compared.
+    static func verifyHistory(gh: GitHubCLI, name: String, baseSHA: String, baseRef: String, number: Int) throws {
+        var allowed = CharacterSet(charactersIn: "-._~/")
+        allowed.formUnion(CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"))
+        let branch = baseRef.addingPercentEncoding(withAllowedCharacters: allowed) ?? baseRef
+        let status = try gh.run(["api", "repos/\(gh.slug(name))/compare/\(baseSHA)...\(branch)", "--jq", ".status"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard status == "ahead" || status == "identical" else {
+            throw GitHubCLIError("\(baseRef) was rewritten since #\(number) was shown, so nothing was sent. Read it again.")
+        }
+    }
+
     /// The `gh` arguments for an action. A review and a merge name the head
     /// they were made at, and a merge never passes `--admin`. `-f` sends text
     /// as a plain string, so a body starting with `@` is not read as a file.
     static func arguments(for action: DevPullAction, number: Int, slug: String) -> [String] {
         let target = ["\(number)", "-R", slug]
         switch action {
-        case .approve(let head, _):
+        case .approve(let head, _, _):
             return ["api", "--method", "POST", "repos/\(slug)/pulls/\(number)/reviews",
                     "-f", "event=APPROVE", "-f", "commit_id=\(head)"]
-        case .requestChanges(let text, let head, _):
+        case .requestChanges(let text, let head, _, _):
             return ["api", "--method", "POST", "repos/\(slug)/pulls/\(number)/reviews",
                     "-f", "event=REQUEST_CHANGES", "-f", "commit_id=\(head)", "-f", "body=\(text)"]
         case .comment(let text): return ["pr", "comment"] + target + ["--body", text]
         case .markReady: return ["pr", "ready"] + target
         case .convertToDraft: return ["pr", "ready"] + target + ["--undo"]
         case .close: return ["pr", "close"] + target
-        case .merge(let method, let head, _):
+        case .merge(let method, let head, _, _):
             let flag = switch method {
             case .squash: "--squash"
             case .merge, .pullRequestSettings: "--merge"
@@ -364,14 +379,18 @@ public struct GitHubDevelopmentProvider: DevelopmentProvider {
 
     public func perform(_ action: DevPullAction, on pull: DevPullRequest, in repo: DevRepo) throws {
         try require(pull.repoID, in: repo)
-        if case .merge(.pullRequestSettings, _, _) = action {
+        if case .merge(.pullRequestSettings, _, _, _) = action {
             throw GitHubCLIError("GitHub has no settings on a pull request to merge with. Pick a merge method.")
         }
         let (gh, name) = client(repo)
         switch action {
-        case .approve(let head, let baseRef), .requestChanges(_, let head, let baseRef), .merge(_, let head, let baseRef):
+        case .approve(let head, let baseRef, let baseSHA), .requestChanges(_, let head, let baseRef, let baseSHA),
+             .merge(_, let head, let baseRef, let baseSHA):
             try Self.verify(try Self.currentState(gh: gh, name: name, number: pull.number), head: head,
                             baseRef: baseRef, number: pull.number)
+            if let baseSHA {
+                try Self.verifyHistory(gh: gh, name: name, baseSHA: baseSHA, baseRef: baseRef, number: pull.number)
+            }
         default:
             break
         }

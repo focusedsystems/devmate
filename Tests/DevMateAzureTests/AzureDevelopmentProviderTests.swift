@@ -215,6 +215,17 @@ import Testing
         #expect(!AzureDevelopmentProvider.isSHA(String(repeating: "A", count: 40)))
     }
 
+    @Test func aRewrittenBaseBranchIsRefused() throws {
+        let held = try AzureJSON.decode(AzCommitDiffs.self, from: #"{"commonCommit":"base","aheadCount":2}"#)
+        #expect(throws: Never.self) {
+            try AzureDevelopmentProvider.verifyHistory(held, baseSHA: "base", baseRef: "main", number: 1)
+        }
+        let rewritten = try AzureJSON.decode(AzCommitDiffs.self, from: #"{"commonCommit":"older"}"#)
+        #expect(throws: AzureCLIError.self) {
+            try AzureDevelopmentProvider.verifyHistory(rewritten, baseSHA: "base", baseRef: "main", number: 1)
+        }
+    }
+
     @Test func providerDeclaresWhatItCan() {
         let provider = AzureDevelopmentProvider(organization: "example")
         #expect(provider.kind == .azureDevOps)

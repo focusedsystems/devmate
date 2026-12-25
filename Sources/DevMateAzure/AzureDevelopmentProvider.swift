@@ -439,7 +439,7 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         switch action {
         case .approve:
             return [try vote(AzureMapping.Vote.approved)]
-        case .requestChanges(let text, _, _):
+        case .requestChanges(let text, _, _, _):
             var calls = [try vote(AzureMapping.Vote.waitingForAuthor)]
             if !text.isEmpty { calls.append(thread(text)) }
             return calls
@@ -451,11 +451,11 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
             return [Call(method: "PATCH", path: pull, body: AzureJSON.text(["isDraft": true]))]
         case .close:
             return [Call(method: "PATCH", path: pull, body: AzureJSON.text(["status": "abandoned"]))]
-        case .merge(.pullRequestSettings, let head, _):
+        case .merge(.pullRequestSettings, let head, _, _):
             // The completion options already on the pull request apply.
             return [Call(method: "PATCH", path: pull,
                          body: AzureJSON.text(["status": "completed", "lastMergeSourceCommit": ["commitId": head]]))]
-        case .merge(let method, let head, _):
+        case .merge(let method, let head, _, _):
             let strategy = switch method {
             case .squash: "squash"
             case .merge, .pullRequestSettings: "noFastForward"
@@ -481,13 +481,30 @@ public struct AzureDevelopmentProvider: DevelopmentProvider {
         }
     }
 
+    /// Refuses an action when the base branch no longer holds the commit the
+    /// pull request was compared with, as after a force push: that commit is
+    /// then no longer what it has in common with the branch.
+    static func verifyHistory(_ compared: AzCommitDiffs, baseSHA: String, baseRef: String, number: Int) throws {
+        guard compared.commonCommit == baseSHA else {
+            throw AzureCLIError("\(baseRef) was rewritten since #\(number) was shown, so nothing was sent. Read it again.")
+        }
+    }
+
     public func perform(_ action: DevPullAction, on pull: DevPullRequest, in repo: DevRepo) throws {
         try require(pull.repoID, in: repo)
         let (project, name) = try cli.address(of: repo)
         switch action {
-        case .approve(let head, let baseRef), .requestChanges(_, let head, let baseRef), .merge(_, let head, let baseRef):
+        case .approve(let head, let baseRef, let baseSHA), .requestChanges(_, let head, let baseRef, let baseSHA),
+             .merge(_, let head, let baseRef, let baseSHA):
             try Self.verify(try self.pull(pull.number, project: project, name: name), head: head, baseRef: baseRef,
                             number: pull.number)
+            if let baseSHA {
+                let compared = try cli.decode(AzCommitDiffs.self, project: project, path: repoPath(name) + "/diffs/commits",
+                                              query: [("baseVersion", baseSHA), ("baseVersionType", "commit"),
+                                                      ("targetVersion", baseRef), ("targetVersionType", "branch"),
+                                                      ("$top", "1")])
+                try Self.verifyHistory(compared, baseSHA: baseSHA, baseRef: baseRef, number: pull.number)
+            }
         default:
             break
         }
