@@ -552,17 +552,17 @@ public enum DevMergeMethod: String, CaseIterable, Hashable, Sendable {
 
 /// What a person can do to a pull request from the viewer.
 public enum DevPullAction: Hashable, Sendable {
-    /// Approves `headSHA`. Refused if the head moved or the base branch is no
-    /// longer `baseRef`. A base branch that merely advanced is fine.
-    case approve(headSHA: String, baseRef: String)
+    /// Approves `headSHA`. Refused if the head moved, the base branch is no
+    /// longer `baseRef`, or that branch was rewritten so it no longer holds
+    /// `baseSHA`, the commit compared with. A branch that merely advanced is fine.
+    case approve(headSHA: String, baseRef: String, baseSHA: String? = nil)
     /// Requests changes on `headSHA`, under the same conditions as approve.
-    case requestChanges(String, headSHA: String, baseRef: String)
+    case requestChanges(String, headSHA: String, baseRef: String, baseSHA: String? = nil)
     case comment(String)
     case markReady
     case convertToDraft
-    /// Merges only if the head is still `headSHA` and the base branch is
-    /// still `baseRef`. Never bypasses checks.
-    case merge(DevMergeMethod, headSHA: String, baseRef: String)
+    /// Merges under the same conditions as approve. Never bypasses checks.
+    case merge(DevMergeMethod, headSHA: String, baseRef: String, baseSHA: String? = nil)
     case close
 }
 

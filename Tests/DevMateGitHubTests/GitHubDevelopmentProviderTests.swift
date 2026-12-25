@@ -79,8 +79,8 @@ final class GitHubDevelopmentProviderTests: XCTestCase {
     private let advanced = String(repeating: "d", count: 40)
 
     /// A stand-in `gh` that logs its arguments and answers from files.
-    private func fakeGH(head: String, baseRef: String = "main",
-                        baseSHA: String? = nil) throws -> (provider: GitHubDevelopmentProvider, log: URL) {
+    private func fakeGH(head: String, baseRef: String = "main", baseSHA: String? = nil,
+                        history: String = "ahead") throws -> (provider: GitHubDevelopmentProvider, log: URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("devmate-gh-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
@@ -93,6 +93,7 @@ final class GitHubDevelopmentProviderTests: XCTestCase {
         case "$1 $2" in
           "pr view") printf '%s' '\(view)' ;;
           "api -H") printf 'compared diff' ;;
+          "api repos/example/app/compare/"*) printf '%s\\n' '\(history)' ;;
           "api repos/example/app/pulls/7") printf '%s\\t%s\\t%s\\n' '\(head)' '\(baseRef)' '\(baseSHA ?? self.baseSHA)' ;;
         esac
         exit 0
@@ -162,6 +163,28 @@ final class GitHubDevelopmentProviderTests: XCTestCase {
             XCTAssertNoThrow(try provider.perform(action, on: pull(), in: repo(remote: "example/app")))
         }
         XCTAssertTrue(try log(file).contains("pr merge"))
+    }
+
+    func testActionsAreRefusedWhenTheBaseBranchWasRewritten() throws {
+        for history in ["diverged", "behind"] {
+            let (provider, file) = try fakeGH(head: shown, history: history)
+            let actions: [DevPullAction] = [.approve(headSHA: shown, baseRef: "main", baseSHA: baseSHA),
+                                            .requestChanges("Please fix", headSHA: shown, baseRef: "main", baseSHA: baseSHA),
+                                            .merge(.squash, headSHA: shown, baseRef: "main", baseSHA: baseSHA)]
+            for action in actions {
+                XCTAssertThrowsError(try provider.perform(action, on: pull(), in: repo(remote: "example/app")))
+            }
+            let text = try log(file)
+            XCTAssertFalse(text.contains("/reviews"))
+            XCTAssertFalse(text.contains("pr merge"))
+        }
+    }
+
+    func testABaseBranchThatStillHoldsTheShownCommitIsNotRefused() throws {
+        let (provider, file) = try fakeGH(head: shown)
+        try provider.perform(.approve(headSHA: shown, baseRef: "main", baseSHA: baseSHA), on: pull(),
+                             in: repo(remote: "example/app"))
+        XCTAssertTrue(try log(file).contains("repos/example/app/compare/\(baseSHA)...main"))
     }
 
     func testDiffIsFetchedBetweenTheTwoExactCommits() throws {

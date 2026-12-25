@@ -306,3 +306,8 @@ enum AzureMapping {
         static let waitingForAuthor = -5
     }
 }
+
+/// How two commits of a repository compare.
+struct AzCommitDiffs: Decodable {
+    var commonCommit: String?
+}
