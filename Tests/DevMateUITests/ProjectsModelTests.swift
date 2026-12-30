@@ -235,6 +235,8 @@ final class ProjectsModelTests: XCTestCase {
         let provider = FakeProvider()
         provider.extraFeatures = .queries
         XCTAssertEqual(makeModel(provider).availableModes, [.mine, .queries, .recent, .board])
+        provider.extraFeatures.insert(.relations)
+        XCTAssertEqual(makeModel(provider).availableModes, [.mine, .queries, .recent, .board, .map])
     }
 
     func testKeepsSettingsSavedBeforeTheViewsExisted() {

@@ -65,7 +65,7 @@ extension ProjectsModel {
         switch mode {
         case .mine: base = mineItems
         case .queries: base = queryItems
-        case .recent, .all, .board: base = displayedItems
+        case .recent, .all, .board, .map: base = displayedItems
         }
         return query.apply(base).filter { host(of: $0)?.name == name }.count
     }

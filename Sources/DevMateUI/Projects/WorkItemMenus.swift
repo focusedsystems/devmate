@@ -43,6 +43,7 @@ struct WorkItemMenuItems: View {
     var body: some View {
         Button("Open") { model.openLightbox(item.id) }
         Button("Open in Browser") { WorkLinks.open(item.url) }
+        if model.offersMap { Button("Show on Map") { model.showMap(of: item.id) } }
         if model.canOpenLane(on: item) {
             Button("Open Lane on This \(model.vocabulary.itemNoun)") { model.openLane(on: item) }
         }

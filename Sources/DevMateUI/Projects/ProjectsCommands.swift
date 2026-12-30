@@ -49,6 +49,9 @@ public struct ProjectsCommands: Commands {
             Button("Toggle Board") { model?.toggleBoard() }
                 .keyboardShortcut("b", modifiers: [.command, .option])
                 .disabled(model == nil)
+            Button("Show on Map") { if let model, let id = model.selectedItemID { model.showMap(of: id) } }
+                .keyboardShortcut("m", modifiers: [.command, .option])
+                .disabled(model?.offersMap != true || model?.selectedItemID == nil)
             Divider()
             Menu("Sort Queries By") {
                 ForEach(WorkQueryOrder.allCases, id: \.self) { order in

@@ -57,6 +57,12 @@ extension ProjectsModel {
     func selectInList(_ id: WorkItem.ID) {
         closeLightbox()
         if let full = lightboxItems[id] { include(full) }
+        // The map shows an item wherever it is, so it stays open.
+        if mode == .map {
+            selectMapItem(id)
+            focusMap(on: id)
+            return
+        }
         if mode == .board || !visible.contains(where: { $0.id == id }) {
             if mode != .recent { mode = .recent }
             if !visible.contains(where: { $0.id == id }) { clearFilters() }
@@ -120,7 +126,11 @@ extension ProjectsModel {
                 lightboxItems[id] = full
                 lightboxLoading.remove(id)
                 lightboxLinks[id] = wantsLinks ? ((try? await provider.links(for: full)) ?? []) : []
-                if wantsRelations { lightboxRelations[id] = (try? await provider.relations(for: full)) ?? [] }
+                if wantsRelations {
+                    let found = try? await provider.relations(for: full)
+                    lightboxRelations[id] = found ?? []
+                    if let found { noteRelations(found, of: full) }
+                }
                 if wantsAttachments { lightboxAttachments[id] = (try? await provider.attachments(for: full)) ?? [] }
                 if wantsSchema, let schema = try? await provider.fieldSchema(for: full) { fieldSchemas[id] = schema }
                 store(full)

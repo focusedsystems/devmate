@@ -245,6 +245,25 @@ struct AzureCommentFormatTests {
         #expect(!html.contains("<b>"))
     }
 
+    @Test func markdownBecomesFormattingAndComesBack() {
+        let person = WorkPerson(id: "user@example.com", name: "Example_User", key: "abc-123")
+        let html = AzureCommentFormat.html("**Hi** @Example_User\n\n- one\n- two", mentions: [person])
+        #expect(html.contains("<strong>Hi</strong>"))
+        #expect(html.contains("<ul><li>one</li><li>two</li></ul>"))
+        #expect(html.contains("data-vss-mention=\"version:2.0,abc-123\">@Example_User</a>"))
+        #expect(AzureCommentFormat.markdown(html) == "**Hi** @Example_User\n\n- one\n- two")
+        #expect(AzureCommentFormat.mentions(in: html).first?.key == "abc-123")
+        #expect(AzureCommentFormat.mentions(in: html).first?.display == "Example_User")
+    }
+
+    @Test func theConnectionQueriesAskForLinks() {
+        #expect(AzureProjectsProvider.branchQuery(under: 7).contains("[Source].[System.Id] = 7 "))
+        let query = AzureProjectsProvider.dependencyQuery(projects: ["Wid'gets"], workflow: AzureWorkflow())
+        #expect(query.contains("IN ('Wid''gets')"))
+        #expect(query.contains("Dependency-Forward"))
+        #expect(query.hasSuffix("MODE (MustContain)"))
+    }
+
     @Test func aBodyThatLooksLikeAMentionStaysEscaped() {
         let typed = "<a href=\"#\" data-vss-mention=\"version:2.0,abc\">@A</a>"
         let html = AzureCommentFormat.html(typed, mentions: [])

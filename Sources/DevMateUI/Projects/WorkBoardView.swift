@@ -195,7 +195,7 @@ private struct ItemCard: View {
                 Spacer(minLength: 0)
                 if isPending { ProgressView().controlSize(.mini) }
             }
-            Text("\(item.container) #\(item.number)").devFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: "\(item.container) #\(item.number)").devFont(.caption).foregroundStyle(.secondary)
             if item.priority != nil || item.area != nil || item.dueDate != nil || item.kind != nil {
                 HStack(spacing: 6) {
                     if let kind = item.kind { Text(kind) }
@@ -204,6 +204,14 @@ private struct ItemCard: View {
                     if let due = item.dueDate { Text(due.formatted(date: .abbreviated, time: .omitted)) }
                 }
                 .devFont(.caption).foregroundStyle(.secondary)
+            }
+            let hints = WorkHierarchyHints(item.id, graph: model.graph)
+            if !hints.isEmpty {
+                WidgetFlowLayout(spacing: 7, lineSpacing: 4) {
+                    if let parent = hints.parent { WorkParentLabel(parent: parent) }
+                    WorkHierarchyLabels(hints: hints)
+                }
+                    .devFont(.caption).foregroundStyle(.secondary)
             }
             if !item.tags.isEmpty {
                 HStack(spacing: 4) { ForEach(item.tags.prefix(4)) { TagChip(tag: $0) } }

@@ -21,10 +21,13 @@ struct WorkQueriesView: View {
             } else if sections.isEmpty {
                 emptyState
             } else {
-                VStack(spacing: 0) {
-                    columnHeader
-                    Divider()
-                    list(sections)
+                GeometryReader { geo in
+                    let compact = WorkListLayout.isCompact(geo.size.width)
+                    VStack(spacing: 0) {
+                        if compact { compactHeader } else { columnHeader }
+                        Divider()
+                        list(sections, compact: compact)
+                    }
                 }
             }
         }
@@ -57,14 +60,14 @@ struct WorkQueriesView: View {
 
     // MARK: List
 
-    private func list(_ sections: [WorkQuerySection]) -> some View {
+    private func list(_ sections: [WorkQuerySection], compact: Bool) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     ForEach(sections) { section in
                         Section {
                             ForEach(section.entries) { entry in
-                                querySection(entry)
+                                querySection(entry, compact: compact)
                             }
                         } header: {
                             sectionHeader(section)
@@ -117,7 +120,7 @@ struct WorkQueriesView: View {
     }
 
     @ViewBuilder
-    private func querySection(_ entry: WorkQueryEntry) -> some View {
+    private func querySection(_ entry: WorkQueryEntry, compact: Bool) -> some View {
         let open = model.expandedQueryIDs.contains(entry.id)
         VStack(alignment: .leading, spacing: 0) {
             queryHeader(entry, open: open)
@@ -134,7 +137,7 @@ struct WorkQueriesView: View {
                 } else {
                     ForEach(model.displayRows(entry.rows)) { row in
                         WorkQueryRowView(model: model, row: row, isSelected: model.selectedItemID == row.id,
-                                         flattened: model.queryRowSort != nil)
+                                         flattened: model.queryRowSort != nil, compact: compact)
                             .id(row.id)
                     }
                     if entry.truncated {
@@ -258,6 +261,40 @@ struct WorkQueriesView: View {
         .background(.bar)
     }
 
+    /// The column titles as a menu, where the rows have no columns.
+    private var compactHeader: some View {
+        HStack {
+            Menu {
+                Picker("Sort Rows By", selection: Binding(get: { model.queryRowSort?.column }, set: { column in
+                    model.queryRowSort = column.map { WorkQueryRowSort(column: $0, ascending: model.queryRowSort?.ascending ?? true) }
+                })) {
+                    Text("Query Order").tag(WorkQueryColumn?.none)
+                    ForEach([WorkQueryColumn.id, .title, .state, .tags, .people, .changed], id: \.self) {
+                        Text(headerTitle($0)).tag(Optional($0))
+                    }
+                }
+                .pickerStyle(.inline)
+                Picker("Order", selection: Binding(get: { model.queryRowSort?.ascending ?? true }, set: { ascending in
+                    if let sort = model.queryRowSort { model.queryRowSort = WorkQueryRowSort(column: sort.column, ascending: ascending) }
+                })) {
+                    Text("Ascending").tag(true)
+                    Text("Descending").tag(false)
+                }
+                .pickerStyle(.inline)
+                .disabled(model.queryRowSort == nil)
+            } label: {
+                Label(model.queryRowSort.map { headerTitle($0.column) } ?? "Query Order",
+                      systemImage: model.queryRowSort.map { $0.ascending ? "arrow.up" : "arrow.down" } ?? "arrow.up.arrow.down")
+                    .labelStyle(.titleAndIcon)
+            }
+            .menuStyle(.borderlessButton).fixedSize().devFont(.caption)
+            .help("Sort the rows in each query")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 5)
+        .background(.bar)
+    }
+
     private func headerTitle(_ column: WorkQueryColumn) -> String {
         switch column {
         case .id: return "ID"
@@ -324,14 +361,40 @@ struct WorkQueryRowView: View {
     let row: WorkQueryRow
     let isSelected: Bool
     var flattened = false
+    /// Two lines in place of columns.
+    var compact = false
 
     static let actionsWidth: CGFloat = 46
 
     private var item: WorkItem { row.item }
 
     var body: some View {
+        content
+            .padding(.horizontal, 16)
+            .padding(.vertical, compact ? 1 : 5)
+            .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { model.presentLightbox(item.id) }
+            .simultaneousGesture(TapGesture().onEnded { model.selectedItemID = item.id })
+            .contextMenu { WorkItemMenuItems(model: model, item: item) }
+            .draggable(WorkCardDrag(boardKey: "table", cardID: item.id, columnKey: nil, title: item.title, url: item.url))
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
+            .accessibilityAction(named: "Open") { model.presentLightbox(item.id) }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if compact {
+            WorkItemRow(model: model, item: item, depth: flattened ? 0 : row.depth, showsParent: flattened || row.depth == 0)
+        } else {
+            columns
+        }
+    }
+
+    private var columns: some View {
         HStack(spacing: 8) {
-            Text("\(item.number)")
+            Text(verbatim: "\(item.number)")
                 .devFont(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -386,17 +449,6 @@ struct WorkQueryRowView: View {
             .foregroundStyle(.secondary)
             .frame(width: Self.actionsWidth)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 5)
-        .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { model.presentLightbox(item.id) }
-        .simultaneousGesture(TapGesture().onEnded { model.selectedItemID = item.id })
-        .contextMenu { WorkItemMenuItems(model: model, item: item) }
-        .draggable(WorkCardDrag(boardKey: "table", cardID: item.id, columnKey: nil, title: item.title, url: item.url))
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
-        .accessibilityAction(named: "Open") { model.presentLightbox(item.id) }
     }
 
     /// Matches the header's resize handle, so rows line up with the header.

@@ -93,6 +93,8 @@ public final class ProjectsModel: ObservableObject {
         /// Everything loaded, newest change first.
         case recent = "Recent"
         case board = "Board"
+        /// How items connect, drawn as a map.
+        case map = "Map"
         /// The same as Recent. Kept for apps that set it; the view switch
         /// offers Recent instead.
         case all = "All"
@@ -139,7 +141,7 @@ public final class ProjectsModel: ObservableObject {
         }
     }
     /// What is assigned to the signed-in person, when the provider lists it.
-    @Published public internal(set) var assigned: [WorkItem] = []
+    @Published public internal(set) var assigned: [WorkItem] = [] { didSet { cachedGraph = nil } }
     @Published public internal(set) var assignedLoaded = false
     /// True when a list read stopped at its limit.
     @Published public internal(set) var listTruncated = false
@@ -163,7 +165,7 @@ public final class ProjectsModel: ObservableObject {
     /// A close waiting for a confirmation, when the configuration asks for one.
     @Published var pendingClose: PendingClose?
 
-    @Published public internal(set) var items: [WorkItem] = []
+    @Published public internal(set) var items: [WorkItem] = [] { didSet { cachedGraph = nil } }
     @Published public private(set) var isLoading = false
     @Published public private(set) var loadedAt: Date?
     @Published public private(set) var loadErrors: [String] = []
@@ -189,8 +191,10 @@ public final class ProjectsModel: ObservableObject {
         didSet {
             defaults.set(mode.rawValue, forKey: key("mode"))
             if mode != .mine, tile != nil { tile = nil }
-            if mode != .board { lastListMode = mode }
+            if mode != .board, mode != .map { lastListMode = mode }
             if mode == .queries { loadQueriesIfStale() }
+            // The map opens on the branch the selected item is on.
+            if mode == .map, oldValue != .map, let id = selectedItemID, id != mapFocus { focusMap(on: id) }
         }
     }
     @Published public var grouping: IssueGrouping {
@@ -207,6 +211,10 @@ public final class ProjectsModel: ObservableObject {
     /// zero until then, when the list opens at a quarter of the width.
     @Published public var detailFraction: Double {
         didSet { defaults.set(detailFraction, forKey: key("detailShare")) }
+    }
+    /// The same for the map, which needs more of the width than a list.
+    @Published public var mapDetailFraction: Double {
+        didSet { defaults.set(mapDetailFraction, forKey: key("map.detailShare")) }
     }
     @Published var sort: WorkItemSort {
         didSet { defaults.set(sort.stored, forKey: key("sort")) }
@@ -230,25 +238,25 @@ public final class ProjectsModel: ObservableObject {
     @Published public internal(set) var metadata: [String: WorkMetadata] = [:]
 
     @Published public private(set) var boards: [WorkBoardSummary] = []
-    @Published private var loadedBoards: [String: WorkBoard] = [:]
+    @Published private var loadedBoards: [String: WorkBoard] = [:] { didSet { cachedGraph = nil } }
     var loadedBoardsForSheets: [String: WorkBoard] { loadedBoards }
     @Published public private(set) var boardError: String?
     /// Card moves waiting on the provider, by card id.
     @Published private var pendingCards: [String: PendingCardMove] = [:]
     /// Item changes waiting on the provider, by item id.
-    @Published var pendingItems: [String: WorkItem] = [:]
+    @Published var pendingItems: [String: WorkItem] = [:] { didSet { cachedGraph = nil } }
     @Published public var moveFailure: BoardMoveFailure?
     /// The grouping chosen for each board, by board id.
     @Published var boardGroupChoices: [String: String] = [:]
 
-    @Published public internal(set) var queries: [WorkQuerySummary] = []
+    @Published public internal(set) var queries: [WorkQuerySummary] = [] { didSet { cachedGraph = nil } }
     /// The query last chosen. Every query runs; this one's results are
     /// `queryResults`.
     @Published public var selectedQueryID: String? {
         didSet { defaults.set(selectedQueryID, forKey: key("query.selected")) }
     }
     /// Each query's results, by query id, as they arrive.
-    @Published public internal(set) var queryRuns: [String: WorkQueryResult] = [:]
+    @Published public internal(set) var queryRuns: [String: WorkQueryResult] = [:] { didSet { cachedGraph = nil } }
     /// Why a query could not run, by query id.
     @Published public internal(set) var queryErrors: [String: String] = [:]
     /// Why the list of queries could not be read.
@@ -296,6 +304,26 @@ public final class ProjectsModel: ObservableObject {
     @Published var lightboxErrors: [WorkItem.ID: String] = [:]
     @Published var lightboxLoading: Set<WorkItem.ID> = []
 
+    /// What the provider has said about how items connect.
+    @Published var graphFacts = WorkGraphFacts() { didSet { cachedGraph = nil } }
+    /// `graph`, until something it is built from changes.
+    var cachedGraph: WorkGraph?
+    /// The item the map is about; nil shows every top item.
+    @Published var mapFocus: WorkItem.ID? {
+        didSet { defaults.set(mapFocus, forKey: key("map.focus")) }
+    }
+    /// What the person opened or closed on the map.
+    @Published var mapExpansion: [WorkItem.ID: Bool] = [:]
+    @Published var mapShowsLinks: Bool {
+        didSet { defaults.set(mapShowsLinks, forKey: key("map.links")) }
+    }
+    @Published var mapLoading: Set<WorkItem.ID> = []
+    @Published var mapError: String?
+    /// The item whose map is open over the view.
+    @Published var mapLightbox: WorkItem.ID?
+    var loadingDependencies = false
+    var dependenciesLoadedAt: Date?
+
     /// An item the search names by number that no loaded list holds, read
     /// from the provider.
     @Published public internal(set) var directHit: WorkItem?
@@ -330,13 +358,17 @@ public final class ProjectsModel: ObservableObject {
         let legacyLayout = defaults.string(forKey: prefix + "layout")
         let savedMode = Mode(rawValue: defaults.string(forKey: prefix + "mode") ?? "")
         var initialMode = savedMode ?? (legacyLayout == "Board" ? .board : .recent)
-        if initialMode == .all || (initialMode == .queries && !provider.features.contains(.queries)) {
+        if initialMode == .all || (initialMode == .queries && !provider.features.contains(.queries))
+            || (initialMode == .map && !provider.features.contains(.relations)) {
             initialMode = .recent
         }
         mode = initialMode
+        mapFocus = defaults.string(forKey: prefix + "map.focus")
+        mapShowsLinks = defaults.object(forKey: prefix + "map.links") as? Bool ?? true
         grouping = IssueGrouping(rawValue: defaults.string(forKey: prefix + "grouping") ?? "") ?? .plan
         boardID = defaults.string(forKey: prefix + "board")
             ?? (defaults.object(forKey: prefix + "boardProject") as? Int).map(String.init)
+        mapDetailFraction = defaults.object(forKey: prefix + "map.detailShare") as? Double ?? 0.45
         detailFraction = defaults.object(forKey: prefix + "detailShare") as? Double ?? 0
         sort = WorkItemSort(stored: defaults.string(forKey: prefix + "sort"))
         columnCustomization = defaults.data(forKey: prefix + "columns")
@@ -365,7 +397,7 @@ public final class ProjectsModel: ObservableObject {
             defaults.removeObject(forKey: prefix + "commentDraft")
         }
         hostFilter = defaults.string(forKey: prefix + "host")
-        if mode != .board { lastListMode = mode }
+        if mode != .board, mode != .map { lastListMode = mode }
     }
 
     static let cacheKey = "projects.items"
@@ -377,10 +409,12 @@ public final class ProjectsModel: ObservableObject {
     public var vocabulary: ProjectsVocabulary { provider.vocabulary }
     public var features: ProjectFeatures { provider.features }
 
-    /// The view switch: Mine, Queries when the provider has them, Recent
-    /// and Board.
+    /// The view switch: Mine, Queries when the provider has them, Recent,
+    /// Board, and Map when it knows how items connect.
     public var availableModes: [Mode] {
-        [.mine, .queries, .recent, .board].filter { $0 != .queries || features.contains(.queries) }
+        [.mine, .queries, .recent, .board, .map].filter {
+            ($0 != .queries || features.contains(.queries)) && ($0 != .map || offersMap)
+        }
     }
 
     /// Every item, with changes still on their way shown as if landed.
@@ -399,7 +433,7 @@ public final class ProjectsModel: ObservableObject {
             base = mineItems
         case .queries:
             base = queryItems
-        case .recent, .all, .board:
+        case .recent, .all, .board, .map:
             base = displayedItems
         }
         var rows = query.apply(base.filter(inHostFilter))
@@ -487,6 +521,7 @@ public final class ProjectsModel: ObservableObject {
     // MARK: Loading
 
     public func refresh() {
+        dependenciesLoadedAt = nil
         load(force: true)
         loadDetail()
         if mode == .queries { loadQueries() }
@@ -551,6 +586,7 @@ public final class ProjectsModel: ObservableObject {
             changedDuringLoad = []
             configuration.cache?.save(merged, key: Self.cacheKey)
             if detail == nil { loadDetail() }
+            refreshConnections()
         }
         loadPerson()
         loadBoards()
@@ -726,7 +762,7 @@ public final class ProjectsModel: ObservableObject {
             // item, but the item shows as soon as it lands: an item with many
             // linked pull requests takes far longer to list them than to read.
             async let found = wantsLinks ? (try? await provider.links(for: item)) ?? [] : []
-            async let related = wantsRelations ? (try? await provider.relations(for: item)) ?? [] : []
+            async let related = wantsRelations ? try? await provider.relations(for: item) : nil
             async let attached = wantsAttachments ? (try? await provider.attachments(for: item)) ?? [] : []
             do {
                 let value = try await provider.fullItem(item)
@@ -736,7 +772,8 @@ public final class ProjectsModel: ObservableObject {
                 isLoadingDetail = false
                 let (foundRelations, foundAttachments) = await (related, attached)
                 guard !Task.isCancelled else { return }
-                relations = foundRelations
+                relations = foundRelations ?? []
+                if let foundRelations { noteRelations(foundRelations, of: value) }
                 attachments = foundAttachments
                 if wantsSchema, let schema = try? await provider.fieldSchema(for: value) { fieldSchemas[value.id] = schema }
                 let foundLinks = await found
@@ -847,8 +884,12 @@ public final class ProjectsModel: ObservableObject {
         isWorking = true
         defer { isWorking = false }
         do {
+            let plain = RichBody.comment(text).plainText
             // Only a mention still in the text counts, and only one the menu inserted.
-            let named = (commentMentions[item.id] ?? []).filter { text.contains(mention($0, on: item)) }
+            let named = (commentMentions[item.id] ?? []).filter {
+                let mention = mention($0, on: item)
+                return text.contains(mention) || plain.contains(mention)
+            }
             try await provider.comment(text, mentions: named, on: item)
             setCommentDraft("", for: item.id)
             commentMentions[item.id] = nil

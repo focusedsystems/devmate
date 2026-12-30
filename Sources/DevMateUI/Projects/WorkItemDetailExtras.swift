@@ -15,26 +15,55 @@ extension WorkItemParts {
 
     // MARK: Breadcrumb
 
-    /// The parent chain above the title, one button per level.
+    /// Every parent above the item, from the top down.
     @ViewBuilder
     var breadcrumb: some View {
-        let parents = relations.filter { $0.kind == .parent }
-        if !parents.isEmpty {
-            HStack(spacing: 4) {
-                ForEach(parents) { parent in
-                    Button {
-                        openRelated(container: parent.container, number: parent.number)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up.left")
-                            Text("#\(parent.number) \(parent.title)").lineLimit(1)
+        let chain = model.graph.ancestors(of: item.id).reversed().compactMap { model.graph.items[$0] }
+        if !chain.isEmpty {
+            WidgetFlowLayout(spacing: 5) {
+                ForEach(Array(chain.enumerated()), id: \.element.id) { index, parent in
+                    HStack(spacing: 5) {
+                        if index > 0 { Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true) }
+                        Button { openRelated(container: parent.container, number: parent.number) } label: {
+                            HStack(spacing: 4) {
+                                WorkItemIcon(item: parent)
+                                Text(verbatim: "#\(parent.number) \(parent.title)").lineLimit(1)
+                            }
+                            .frame(maxWidth: 260, alignment: .leading).fixedSize(horizontal: true, vertical: false)
                         }
+                        .buttonStyle(.link)
+                        .help(Text(verbatim: "\(parent.kind ?? "Parent") #\(parent.number) \(parent.title)"))
                     }
-                    .buttonStyle(.link)
-                    .help("Open the parent")
                 }
             }
-            .devFont(.caption)
+            .devFont(.callout)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Parents")
+        }
+    }
+
+    // MARK: Map
+
+    /// How the item connects, small, with a way to open it larger.
+    @ViewBuilder
+    var mapSection: some View {
+        let graph = model.graph
+        if model.offersMap, model.mode != .map || inLightbox,
+           graph.parent(of: item.id) != nil || graph.hasChildren(item.id) || !graph.links(of: item.id).isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Map").devFont(.headline)
+                    if let children = graph.childSummary(of: item.id) {
+                        Text(children).devFont(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                WorkMapView(model: model, fixedFocus: item.id) {
+                    model.presentMap(of: item.id)
+                }
+                .id(item.id)
+                .frame(height: 280)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
         }
     }
 
@@ -49,16 +78,17 @@ extension WorkItemParts {
                 ForEach(WorkRelation.Kind.allCases.filter { $0 != .parent }, id: \.self) { kind in
                     let group = shown.filter { $0.kind == kind }
                     if !group.isEmpty {
-                        Text(kind.title).devFont(.caption, weight: .semibold).foregroundStyle(.secondary)
+                        Text(Self.heading(kind)).devFont(.caption, weight: .semibold).foregroundStyle(.secondary)
                         ForEach(group) { relation in
                             Button {
                                 openRelated(container: relation.container, number: relation.number)
                             } label: {
                                 HStack(spacing: 6) {
                                     if let itemKind = relation.itemKind { WorkKindBadge(kind: itemKind) }
-                                    Text("#\(relation.number) \(relation.title)").lineLimit(1)
+                                    Text(verbatim: "#\(relation.number) \(relation.title)").lineLimit(1)
                                     if let state = relation.stateName {
-                                        Text(state).foregroundStyle(.secondary)
+                                        // The link style would wash a plain secondary out.
+                                        Text(state).foregroundStyle(Color(nsColor: .secondaryLabelColor))
                                     }
                                 }
                                 .devFont(.body)
@@ -74,6 +104,15 @@ extension WorkItemParts {
                     }
                 }
             }
+        }
+    }
+
+    /// What the kind means for this item, rather than the link's own name.
+    private static func heading(_ kind: WorkRelation.Kind) -> String {
+        switch kind {
+        case .predecessor: "Blocked By"
+        case .successor: "Blocks"
+        default: kind.title
         }
     }
 
@@ -421,6 +460,8 @@ struct WorkCommentView: View {
     @State private var editing = false
     @State private var draft = ""
     @State private var confirmingDelete = false
+    @StateObject private var commit = ComposerCommit()
+    @StateObject private var handle = RichEditorHandle()
 
     private static let reactionChoices: [(id: String, symbol: String)] = [
         ("like", "hand.thumbsup"), ("heart", "heart"), ("celebrate", "party.popper"), ("laugh", "face.smiling"),
@@ -443,14 +484,12 @@ struct WorkCommentView: View {
                 }
             }
             if editing {
-                TextEditor(text: $draft).devFont(.body).frame(minHeight: 70)
-                    .padding(4)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityLabel("Edit comment")
+                RichTextComposer(draft: $draft, accessibilityLabel: "Edit comment", autoFocus: true, commit: commit, handle: handle)
                 HStack {
                     Spacer()
                     Button("Cancel") { editing = false }.keyboardShortcut(.cancelAction)
                     Button("Save") {
+                        commit.flush()
                         Task { if await model.editComment(comment, body: draft, on: item) { editing = false } }
                     }
                     .keyboardShortcut(.return, modifiers: .command)

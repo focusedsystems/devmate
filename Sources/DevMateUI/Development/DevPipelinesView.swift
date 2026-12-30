@@ -143,7 +143,7 @@ struct DevRunRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(run.pipeline).appFont(.body, weight: .semibold).lineLimit(1)
-                    if let number = run.runNumber { Text("#\(number)").appFont(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                    if let number = run.runNumber { Text(verbatim: "#\(number)").appFont(.caption).monospacedDigit().foregroundStyle(.secondary) }
                     Text(run.title).appFont(.caption).foregroundStyle(.secondary).lineLimit(1).help(run.title)
                     if isAwaitingApproval { DevPullTag(text: "Approval", color: .orange) }
                 }
