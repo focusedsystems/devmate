@@ -489,11 +489,7 @@ public struct AzureProjectsProvider: ProjectsProvider {
 /// edited here. Only the formatting the body model knows is written, and all
 /// text is escaped, so nothing typed can become markup.
 enum AzureCommentFormat {
-    static func escape(_ text: String) -> String {
-        text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&#39;")
-    }
+    static func escape(_ text: String) -> String { text.escapingHTML }
 
     static func anchor(for person: WorkPerson) -> String {
         guard let key = person.key else { return escape("@" + person.display) }
@@ -505,7 +501,7 @@ enum AzureCommentFormat {
         // escaped, so its link cannot be forged by what surrounds it.
         func mark(_ index: Int) -> String { "\u{F8F0}\(index)\u{F8F1}" }
         var left = Set(mentions.indices)
-        let body = RichBody.comment(markdown.filter { $0 != "\u{F8F0}" && $0 != "\u{F8F1}" }).mapText { text in
+        let body = RichBody.comment(markdown.replacingScalars(["\u{F8F0}": "", "\u{F8F1}": ""])).mapText { text in
             var text = text
             for index in left.sorted(by: { mentions[$0].display.count > mentions[$1].display.count }) {
                 guard let range = text.range(of: "@" + mentions[index].display) else { continue }

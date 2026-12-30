@@ -119,20 +119,7 @@ enum RichHTMLWriter {
     typealias Block = RichBody.Block
     typealias Run = RichBody.Run
 
-    static func escape(_ text: String) -> String {
-        var out = ""
-        out.reserveCapacity(text.count)
-        for c in text {
-            switch c {
-            case "&": out += "&amp;"
-            case "<": out += "&lt;"
-            case ">": out += "&gt;"
-            case "\"": out += "&quot;"
-            default: out.append(c)
-            }
-        }
-        return out
-    }
+    static func escape(_ text: String) -> String { text.escapingHTML }
 
     static func blocks(_ blocks: [Block]) -> String {
         blocks.map(block).joined()

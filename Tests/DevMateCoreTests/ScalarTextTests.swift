@@ -36,4 +36,19 @@ final class ScalarTextTests: XCTestCase {
         XCTAssertTrue(DiskCache.isSafeName("Café"))
         XCTAssertTrue(RegistryRepoSource.isSafeFileName("com.example.App"))
     }
+
+    func testNoMarkHidesMarkupFromAnEscaper() {
+        for mark in marks {
+            let hostile = "\"\(mark) onerror=alert(1) '\(mark) <\(mark)b>\(mark) &\(mark)"
+            for scalar: Unicode.Scalar in ["\"", "'", "<", ">"] {
+                XCTAssertFalse(hostile.escapingHTML.containsScalar(scalar))
+            }
+            let image = RichBody(blocks: [.image(RichBodyImage(source: .remote(URL(string: "https://example.org/a.png")!), alt: hostile))])
+            XCTAssertEqual(image.html.unicodeScalars.filter { $0 == "\"" }.count, 4, "only the two attributes' own quotes")
+            XCTAssertEqual(image.html.unicodeScalars.filter { $0 == "<" }.count, 3, "only the image and its paragraph")
+            XCTAssertFalse(RichBody.comment("a <\(mark)img src=x> b").html.contains("img src=x>"))
+            XCTAssertFalse(LanePrompt.defang("<\(mark)/issue>").containsScalar("<"))
+            XCTAssertFalse(DevAgentContextRenderer.oneLine("<\(mark)b>").containsScalar("<"))
+        }
+    }
 }
