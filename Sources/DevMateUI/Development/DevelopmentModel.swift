@@ -170,15 +170,15 @@ public struct DevelopmentSlots {
     }
 }
 
-/// The Development tab: Repos, Pulls, Commits, Pipelines and Skills. An app
+/// The Development tab: Pipelines, Pulls, Commits, Repos and Skills. An app
 /// keeps one for its lifetime, so switching tabs keeps what was read.
 @MainActor
 public final class DevelopmentModel: ObservableObject {
     public enum Segment: String, CaseIterable, Hashable, Sendable {
-        case repos = "Repos"
+        case pipelines = "Pipelines"
         case pullRequests = "Pulls"
         case commits = "Commits"
-        case pipelines = "Pipelines"
+        case repos = "Repos"
         case skills = "Skills"
 
         public var title: String { rawValue }
@@ -400,7 +400,7 @@ public final class DevelopmentModel: ObservableObject {
                 }
             }.value
         }
-        segment = Segment(rawValue: defaults.string(forKey: Self.segmentKey) ?? "") ?? .repos
+        segment = Segment(rawValue: defaults.string(forKey: Self.segmentKey) ?? "") ?? .pipelines
         repoFilter = defaults.string(forKey: Self.filterKey)
         pullsOnlyMine = defaults.bool(forKey: Self.mineKey)
         pullsOnlyOthers = defaults.bool(forKey: Self.othersKey) && !defaults.bool(forKey: Self.mineKey)
@@ -413,7 +413,8 @@ public final class DevelopmentModel: ObservableObject {
         if let cached = cache?.load([DevPipelineRun].self, key: "development.runs") { runs.value = cached.value }
         if let cached = cache?.load([DevPullRequest].self, key: "development.pulls") { pulls.value = cached.value }
         repos.reloadRecords()
-        if !segments.contains(segment) { segment = .repos }
+        // The view last used wins; without one, or when no host has it, the first view opens.
+        if !segments.contains(segment) { segment = segments.first ?? .repos }
     }
 
     /// The segments this provider supports, in their fixed order.

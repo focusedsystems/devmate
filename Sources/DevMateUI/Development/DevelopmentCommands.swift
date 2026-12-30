@@ -22,6 +22,14 @@ public struct DevelopmentCommands: Commands {
 
     public var body: some Commands {
         CommandMenu("Development") {
+            // The views in the toolbar's order. They carry no shortcuts: an
+            // app gives the number keys to its own tabs.
+            ForEach(model?.segments ?? DevelopmentModel.Segment.allCases, id: \.self) { segment in
+                Toggle(segment.title, isOn: Binding(get: { model?.segment == segment },
+                                                    set: { _ in model?.segment = segment }))
+            }
+            .disabled(model == nil)
+            Divider()
             Button("Refresh") { Task { await model?.loadAll(force: true) } }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(model == nil)
