@@ -238,7 +238,7 @@ public enum LanePrompt {
     /// Every `<` in the issue text is escaped, so no spelling of a tag can
     /// end the block early.
     static func defang(_ line: String) -> String {
-        line.replacingOccurrences(of: "<", with: "&lt;")
+        line.replacingScalars(["<": "&lt;"])
     }
 }
 

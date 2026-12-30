@@ -168,7 +168,7 @@ public enum DevAgentContextRenderer {
         let flat = LanePrompt.oneLine(value)
             .split(separator: " ", omittingEmptySubsequences: true)
             .joined(separator: " ")
-            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingScalars(["<": "&lt;"])
         return flat.count > maxValueLength ? String(flat.prefix(maxValueLength)) + "…" : flat
     }
 

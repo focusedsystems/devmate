@@ -17,6 +17,20 @@ public extension String {
         unicodeScalars.first == scalar
     }
 
+    /// Every one of these scalars replaced, whatever mark follows it.
+    func replacingScalars(_ replacements: [Unicode.Scalar: String]) -> String {
+        var out = String.UnicodeScalarView()
+        for scalar in unicodeScalars {
+            if let text = replacements[scalar] { out.append(contentsOf: text.unicodeScalars) } else { out.append(scalar) }
+        }
+        return String(out)
+    }
+
+    /// Safe as HTML text and inside a quoted attribute.
+    var escapingHTML: String {
+        replacingScalars(["&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"])
+    }
+
     /// Every `'` doubled, which is how SQL-style and WIQL string literals escape one.
     var doublingSingleQuotes: String {
         var out = String.UnicodeScalarView()
