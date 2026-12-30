@@ -102,7 +102,7 @@ Dragging a card between columns needs the app to declare the card type in its
 
 ## Development
 
-`DevelopmentView` is Repos, Pulls, Commits, Pipelines and Skills. It lists the
+`DevelopmentView` is Pipelines, Pulls, Commits, Repos and Skills. It lists the
 repositories in the registry and shows the segments its provider declares.
 
 ```swift

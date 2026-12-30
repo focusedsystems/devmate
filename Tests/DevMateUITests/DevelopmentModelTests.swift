@@ -94,16 +94,22 @@ final class DevelopmentModelTests: XCTestCase {
 
     func testSegmentsKeepTheirOrderAndFollowCapabilities() {
         let provider = FakeDevelopmentProvider()
-        XCTAssertEqual(model(provider).segments.map(\.title), ["Repos", "Pulls", "Commits", "Pipelines", "Skills"])
+        XCTAssertEqual(model(provider).segments.map(\.title), ["Pipelines", "Pulls", "Commits", "Repos", "Skills"])
         provider.capabilities = [.commits]
-        XCTAssertEqual(model(provider).segments.map(\.title), ["Repos", "Commits", "Skills"])
+        XCTAssertEqual(model(provider).segments.map(\.title), ["Commits", "Repos", "Skills"])
     }
 
-    func testASavedSegmentTheProviderLacksFallsBackToRepos() {
+    func testTheFirstViewOpensUntilOneIsUsedAndTheLastUsedWins() {
+        XCTAssertEqual(model(FakeDevelopmentProvider()).segment, .pipelines)
+        defaults.set("Repos", forKey: "devmate.development.segment")
+        XCTAssertEqual(model(FakeDevelopmentProvider()).segment, .repos)
+    }
+
+    func testASavedSegmentTheProviderLacksFallsBackToTheFirst() {
         defaults.set("Pipelines", forKey: "devmate.development.segment")
         let provider = FakeDevelopmentProvider()
         provider.capabilities = [.commits]
-        XCTAssertEqual(model(provider).segment, .repos)
+        XCTAssertEqual(model(provider).segment, .commits)
     }
 
     func testOneFailingRepositoryDoesNotHideTheOthers() async {

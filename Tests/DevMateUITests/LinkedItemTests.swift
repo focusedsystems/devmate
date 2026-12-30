@@ -223,7 +223,7 @@ final class LinkedItemTests: XCTestCase {
         await wait { development.pulls.loadedAt != nil }
         XCTAssertNil(development.link)
         XCTAssertEqual(development.visiblePulls.count, 2)
-        XCTAssertEqual(development.segments.map(\.title), ["Repos", "Pulls", "Commits", "Pipelines", "Skills"])
+        XCTAssertEqual(development.segments.map(\.title), ["Pipelines", "Pulls", "Commits", "Repos", "Skills"])
     }
 
     func testAListWhereEveryRepositoryFailedSaysSoAndStops() async {
