@@ -13,7 +13,7 @@ struct WorkLightboxHost: ViewModifier {
     var isEnabled = true
 
     func body(content: Content) -> some View {
-        let isOpen = isEnabled && model.lightbox != nil
+        let isOpen = isEnabled && (model.lightbox != nil || model.mapLightbox != nil)
         content
             // VoiceOver stays inside the lightbox while it is up.
             .accessibilityHidden(isOpen)
@@ -21,6 +21,8 @@ struct WorkLightboxHost: ViewModifier {
                 if isEnabled, let history = model.lightbox {
                     WorkLightboxOverlay(model: model, history: history)
                         .transition(.opacity)
+                } else if isEnabled, let id = model.mapLightbox {
+                    WorkMapLightbox(model: model, id: id).transition(.opacity)
                 }
             }
             .animation(.easeOut(duration: 0.15), value: isOpen)
@@ -218,8 +220,9 @@ struct WorkItemLightboxDetail: View {
                         } else {
                             WorkMarkdown(content: item.body ?? "", provider: model.provider)
                             parts.descriptionImages
-                            parts.developmentSection
+                            parts.mapSection
                             parts.relationsSection
+                            parts.developmentSection
                             parts.attachmentsSection
                         }
                     }
@@ -247,7 +250,7 @@ struct WorkItemLightboxDetail: View {
 
     private func header(_ item: WorkItem, parts: WorkItemParts) -> some View {
         HStack(spacing: 8) {
-            Text("#\(item.number)")
+            Text(verbatim: "#\(item.number)")
                 .devFont(.title3, weight: .bold)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)

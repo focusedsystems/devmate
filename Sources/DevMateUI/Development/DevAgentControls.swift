@@ -37,12 +37,12 @@ struct DevAgentMenuItems: View {
             Button {
                 send(contexts)
             } label: {
-                Label("Send to Agent", systemImage: "arrow.down.to.line")
+                Label("Send to Agent", systemImage: "sparkles")
             }
             Button {
                 DevAgentPasteboard.copy(contexts)
             } label: {
-                Label("Copy for Agent", systemImage: "sparkles")
+                Label("Copy for Agent", systemImage: "doc.on.doc")
             }
         }
     }

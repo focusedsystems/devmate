@@ -116,11 +116,12 @@ public struct ProjectsView: View {
             MoveFailureBanner(model: model)
             ProjectsMineStrip(model: model, header: mineHeader)
             DirectHitBanner(model: model)
-            DetailSplitView(fraction: $model.detailFraction, showsDetail: model.selectedItem != nil || model.revealing != nil,
+            DetailSplitView(fraction: model.mode == .map ? $model.mapDetailFraction : $model.detailFraction, showsDetail: model.selectedItem != nil || model.revealing != nil,
                             minLeading: 360, minTrailing: 400, leadingIsSidebar: false) {
                 Group {
                     switch model.mode {
                     case .board: WorkBoardView(model: model)
+                    case .map: WorkMapView(model: model)
                     case .queries: WorkQueriesView(model: model)
                     case .mine, .recent, .all: WorkItemTable(model: model)
                     }
@@ -570,6 +571,17 @@ struct WorkItemTable: View {
     }
 
     var body: some View {
+        GeometryReader { geo in
+            if WorkListLayout.isCompact(geo.size.width) {
+                WorkItemList(model: model) { emptyState }
+            } else {
+                table
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var table: some View {
         let rows = model.visible.sorted(using: model.sort.comparator)
         Table(of: WorkItem.self, selection: $model.selectedItemID, sortOrder: sortBinding,
               columnCustomization: $model.columnCustomization) {
@@ -605,7 +617,7 @@ struct WorkItemTable: View {
     @TableColumnBuilder<WorkItem, KeyPathComparator<WorkItem>>
     private var leadingColumns: some TableColumnContent<WorkItem, KeyPathComparator<WorkItem>> {
             TableColumn("ID", value: \.number) { item in
-                Text("\(item.number)").devFont(.body).monospacedDigit().foregroundStyle(.secondary)
+                Text(verbatim: "\(item.number)").devFont(.body).monospacedDigit().foregroundStyle(.secondary)
             }
             .width(min: 40, ideal: 56)
             .customizationID("number")

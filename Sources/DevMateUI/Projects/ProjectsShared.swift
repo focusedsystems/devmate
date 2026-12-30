@@ -63,7 +63,8 @@ struct WorkMarkdown: View {
             Text(emptyText).devFont(.body).foregroundStyle(.secondary)
         } else {
             let allows: @Sendable (URL?) -> Bool = { [provider] in provider.allowsImage($0) }
-            Markdown(content)
+            // Markdown shows inserted text's tags as text, so they are left out.
+            Markdown(content.replacingOccurrences(of: "</?(?:ins|u)>", with: "", options: .regularExpression))
                 .markdownTheme(.basic)
                 .markdownImageProvider(AllowlistedImageProvider(allows: allows, note: provider.vocabulary.imagePolicyNote))
                 .markdownInlineImageProvider(AllowlistedInlineImageProvider(allows: allows))

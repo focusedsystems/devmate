@@ -12,7 +12,7 @@ struct LightboxColumnsView<Reading: View, Discussion: View, Composer: View, Side
     var hasDiscussion: Bool = true
     @ViewBuilder var reading: () -> Reading
     @ViewBuilder var discussion: () -> Discussion
-    /// The new-comment field. Pinned under the discussion column when it has
+    /// The new-comment field. Pinned above the discussion column when it has
     /// one, so it stays in reach however long the thread is.
     @ViewBuilder var composer: () -> Composer
     @ViewBuilder var side: () -> Side
@@ -33,9 +33,9 @@ struct LightboxColumnsView<Reading: View, Discussion: View, Composer: View, Side
                 VStack(alignment: .leading, spacing: 0) {
                     readingColumn
                     sectionDivider
-                    discussionColumn
-                    sectionDivider
                     composer()
+                    sectionDivider
+                    discussionColumn
                     sectionDivider
                     side()
                 }
@@ -49,9 +49,9 @@ struct LightboxColumnsView<Reading: View, Discussion: View, Composer: View, Side
                     VStack(alignment: .leading, spacing: 0) {
                         readingColumn
                         sectionDivider
-                        discussionColumn
-                        sectionDivider
                         composer()
+                        sectionDivider
+                        discussionColumn
                     }
                     .frame(maxWidth: Self.measure, alignment: .leading)
                     .modifier(ColumnPadding())
@@ -76,14 +76,14 @@ struct LightboxColumnsView<Reading: View, Discussion: View, Composer: View, Side
                 Divider()
 
                 VStack(spacing: 0) {
+                    composer()
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                    Divider()
                     ScrollView {
                         discussionColumn
                             .modifier(ColumnPadding())
                     }
-                    Divider()
-                    composer()
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
                 }
                 .frame(width: plan.discussionWidth)
                 .accessibilityElement(children: .contain)

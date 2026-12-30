@@ -87,8 +87,8 @@ struct WorkItemDetailView: View {
                 parts.breadcrumb
                 reading(item, parts: parts)
                 if !model.editingAllFields && (parts.isFull || !parts.isLoading) {
-                    parts.comments
                     if model.features.contains(.comment) { CommentComposer(model: model, item: item) }
+                    parts.comments
                 }
             }
             .padding(14)
@@ -105,8 +105,9 @@ struct WorkItemDetailView: View {
         } else {
             WorkMarkdown(content: item.body ?? "", provider: model.provider)
             parts.descriptionImages
-            parts.developmentSection
+            parts.mapSection
             parts.relationsSection
+            parts.developmentSection
             parts.attachmentsSection
         }
     }
@@ -397,72 +398,98 @@ struct WorkItemParts {
     }
 }
 
-/// The comment box. Each item keeps its own draft, and a draft is cleared only
-/// once it has posted.
+/// The comment box: one line until it is wanted, then the editor. Each item
+/// keeps its own draft, cleared only once it has posted; Cancel puts the
+/// editor away and keeps the draft.
 struct CommentComposer: View {
     @ObservedObject var model: ProjectsModel
     let item: WorkItem
-    @State private var previewing = false
+    @State private var isOpen: Bool?
+    @State private var focusOnOpen = false
+    @StateObject private var commit = ComposerCommit()
+    @StateObject private var handle = RichEditorHandle()
 
     private var draft: Binding<String> {
-        Binding(get: { model.commentDraft(for: item.id) }, set: { model.setCommentDraft($0, for: item.id) })
+        let id = item.id
+        return Binding(get: { model.commentDraft(for: id) }, set: { model.setCommentDraft($0, for: id) })
     }
 
+    private var hasText: Bool { !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var body: some View {
+        if isOpen ?? hasText { editor.id(item.id) } else { opener }
+    }
+
+    private var opener: some View {
+        Button {
+            focusOnOpen = true
+            isOpen = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "text.bubble")
+                Text(hasText ? "Continue your comment…" : "Add a comment…")
+                Spacer(minLength: 0)
+            }
+            .devFont(.body)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9).padding(.vertical, 7)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(hasText ? "Continue your comment" : "Add a comment")
+    }
+
+    private var editor: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Add a Comment").devFont(.headline)
-                Spacer()
-                Picker("Mode", selection: $previewing) {
-                    Text("Write").tag(false)
-                    Text("Preview").tag(true)
+            RichTextComposer(draft: draft, accessibilityLabel: "Comment", autoFocus: focusOnOpen, commit: commit, handle: handle)
+            HStack(spacing: 8) {
+                post
+                Button("Cancel") {
+                    commit.flush()
+                    isOpen = false
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                let people = model.mentionable(on: item)
-                if !people.isEmpty, !previewing {
-                    Menu {
-                        ForEach(people) { person in
-                            Button(person.display) {
-                                draft.wrappedValue += model.mention(person, on: item) + " "
-                                var named = model.commentMentions[item.id] ?? []
-                                if !named.contains(where: { $0.id == person.id }) { named.append(person) }
-                                model.commentMentions[item.id] = named
-                            }
-                        }
-                    } label: {
-                        Label("Mention", systemImage: "at")
+                .help("Close the editor and keep the draft")
+                mentionMenu
+                Spacer(minLength: 0)
+                Text("Seen by everyone who can open this \(model.vocabulary.itemNoun.lowercased()).")
+                    .devFont(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .controlSize(.small)
+        }
+    }
+
+    @ViewBuilder
+    private var post: some View {
+        let button = Button("Post Comment") {
+            commit.flush()
+            Task { if await model.postComment(on: item) { isOpen = false } }
+        }
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(!hasText || model.isWorking)
+        .help("Post the comment (⌘Return)")
+        if hasText { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
+    }
+
+    @ViewBuilder
+    private var mentionMenu: some View {
+        let people = model.mentionable(on: item)
+        if !people.isEmpty {
+            Menu {
+                ForEach(people) { person in
+                    Button(person.display) {
+                        handle.insertWord(model.mention(person, on: item))
+                        var named = model.commentMentions[item.id] ?? []
+                        if !named.contains(where: { $0.id == person.id }) { named.append(person) }
+                        model.commentMentions[item.id] = named
                     }
-                    .menuStyle(.borderlessButton).fixedSize()
-                    .help("Mention someone")
                 }
+            } label: {
+                Label("Mention", systemImage: "at")
             }
-            if previewing {
-                ScrollView {
-                    WorkMarkdown(content: draft.wrappedValue, provider: model.provider, emptyText: "Nothing to preview.")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(minHeight: 80, maxHeight: 200)
-                .padding(4)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            } else {
-                TextEditor(text: draft)
-                    .devFont(.body)
-                    .frame(minHeight: 80)
-                    .scrollContentBackground(.hidden)
-                    .padding(4)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
-                    .accessibilityLabel("Comment")
-            }
-            HStack {
-                Text("Markdown. ⌘Return comments.").devFont(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Comment") {
-                    Task { await model.postComment(on: item) }
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isWorking)
-            }
+            .fixedSize()
+            .help("Mention someone")
         }
     }
 }

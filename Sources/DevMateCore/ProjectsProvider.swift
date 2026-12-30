@@ -151,6 +151,12 @@ public protocol ProjectsProvider: Sendable {
     /// The fields the item has and how to edit them.
     func fieldSchema(for item: WorkItem) async throws -> [WorkFieldDescriptor]
     func relations(for item: WorkItem) async throws -> [WorkRelation]
+    /// Everything under `item`, at every level, each naming its parent, read
+    /// in one request. Nil when the provider cannot; its relations are then
+    /// read one item at a time.
+    func descendants(of item: WorkItem) async throws -> [WorkItem]?
+    /// What blocks what among the unfinished items, across every container.
+    func dependencies() async throws -> WorkDependencies
     func attachments(for item: WorkItem) async throws -> [WorkAttachment]
     /// Signs a request for an attachment or an image.
     func authorize(_ request: URLRequest) async throws -> URLRequest
@@ -240,6 +246,8 @@ extension ProjectsProvider {
 
     public func fieldSchema(for item: WorkItem) async throws -> [WorkFieldDescriptor] { [] }
     public func relations(for item: WorkItem) async throws -> [WorkRelation] { [] }
+    public func descendants(of item: WorkItem) async throws -> [WorkItem]? { nil }
+    public func dependencies() async throws -> WorkDependencies { WorkDependencies() }
     public func attachments(for item: WorkItem) async throws -> [WorkAttachment] { [] }
     public func authorize(_ request: URLRequest) async throws -> URLRequest { request }
 

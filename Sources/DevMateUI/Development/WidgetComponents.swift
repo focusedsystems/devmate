@@ -289,25 +289,52 @@ struct WidgetEmptyState: View {
 
 struct WidgetFlowLayout: Layout {
     var spacing: CGFloat = 8
+    /// Between lines; the same as between items when nil.
+    var lineSpacing: CGFloat?
+
+    private struct Line {
+        var items: [(index: Int, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    /// An item wider than a whole line is narrowed to it, so it can truncate
+    /// rather than run past the edge.
+    private func lines(_ width: CGFloat, _ subviews: Subviews) -> [Line] {
+        var lines: [Line] = []
+        for index in subviews.indices {
+            var size = subviews[index].sizeThatFits(.unspecified)
+            if size.width > width {
+                let fitted = subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil))
+                size = CGSize(width: min(fitted.width, width), height: fitted.height)
+            }
+            if let last = lines.last, last.width + spacing + size.width <= width {
+                lines[lines.count - 1].width += spacing + size.width
+            } else {
+                lines.append(Line(width: size.width))
+            }
+            lines[lines.count - 1].items.append((index, size))
+            lines[lines.count - 1].height = max(lines[lines.count - 1].height, size.height)
+        }
+        return lines
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxW = proposal.width ?? .infinity
-        var x: CGFloat = 0; var y: CGFloat = 0; var rowH: CGFloat = 0
-        for sv in subviews {
-            let s = sv.sizeThatFits(.unspecified)
-            if x + s.width > maxW && x > 0 { y += rowH + spacing; x = 0; rowH = 0 }
-            x += s.width + spacing; rowH = max(rowH, s.height)
-        }
-        return CGSize(width: maxW, height: y + rowH)
+        let width = proposal.width ?? .infinity
+        let lines = lines(width, subviews)
+        let height = lines.map(\.height).reduce(0, +) + (lineSpacing ?? spacing) * CGFloat(max(lines.count - 1, 0))
+        return CGSize(width: width.isFinite ? width : lines.map(\.width).max() ?? 0, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX; var y = bounds.minY; var rowH: CGFloat = 0
-        for sv in subviews {
-            let s = sv.sizeThatFits(.unspecified)
-            if x + s.width > bounds.maxX && x > bounds.minX { y += rowH + spacing; x = bounds.minX; rowH = 0 }
-            sv.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
-            x += s.width + spacing; rowH = max(rowH, s.height)
+        var y = bounds.minY
+        for line in lines(bounds.width, subviews) {
+            var x = bounds.minX
+            for (index, size) in line.items {
+                subviews[index].place(at: CGPoint(x: x, y: y + (line.height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += line.height + (lineSpacing ?? spacing)
         }
     }
 }

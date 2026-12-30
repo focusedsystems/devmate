@@ -72,6 +72,58 @@ extension AzureProjectsProvider {
         }
     }
 
+    /// The most items one branch or one read of dependencies holds.
+    static let connectionLimit = 1000
+
+    static func branchQuery(under number: Int) -> String {
+        "SELECT [System.Id] FROM WorkItemLinks WHERE [Source].[System.Id] = \(number) "
+            + "AND [System.Links.LinkType] = 'System.LinkTypes.Hierarchy-Forward' "
+            + "AND [Target].[System.State] <> 'Removed' MODE (Recursive)"
+    }
+
+    /// A Dependency-Forward link runs from an item to the one that waits for it.
+    static func dependencyQuery(projects: [String], workflow: AzureWorkflow) -> String {
+        let closed = closedList(workflow)
+        var query = "SELECT [System.Id] FROM WorkItemLinks WHERE [Source].[System.State] <> 'Removed' "
+            + "AND [Source].[System.State] NOT IN (\(closed)) "
+        if !projects.isEmpty {
+            query += "AND [Source].[System.TeamProject] IN (\(projects.map(quoted).joined(separator: ", "))) "
+        }
+        return query + "AND [System.Links.LinkType] = 'System.LinkTypes.Dependency-Forward' "
+            + "AND [Target].[System.State] <> 'Removed' AND [Target].[System.State] NOT IN (\(closed)) MODE (MustContain)"
+    }
+
+    private static func linkQuery(_ query: String, cli: AzureCLI) throws -> AzWiqlResult {
+        try cli.decode(AzWiqlResult.self, project: nil, path: "wit/wiql", query: [("$top", "\(connectionLimit)")],
+                       method: "POST", body: AzureJSON.text(["query": query]), contentType: "application/json")
+    }
+
+    public func descendants(of item: WorkItem) async throws -> [WorkItem]? {
+        let workflow = workflow, number = item.number
+        return try await off { cli in
+            let ids = try Self.linkQuery(Self.branchQuery(under: number), cli: cli).ids.filter { $0 != number }
+            return try Self.read(Array(ids.prefix(Self.connectionLimit)), project: nil, fields: Self.listFields,
+                                 workflow: workflow, cli: cli)
+        }
+    }
+
+    public func dependencies() async throws -> WorkDependencies {
+        let workflow = workflow, projects = projects
+        return try await off { cli in
+            let result = try Self.linkQuery(Self.dependencyQuery(projects: projects, workflow: workflow), cli: cli)
+            let pairs = (result.links ?? []).compactMap { link in link.source.map { ($0, link.target) } }
+            var seen = Set<Int>()
+            let ids = pairs.flatMap { [$0.0, $0.1] }.filter { seen.insert($0).inserted }
+            guard !ids.isEmpty else { return WorkDependencies() }
+            let items = try Self.read(ids, project: nil, fields: Self.listFields, workflow: workflow, cli: cli)
+            let byNumber = Dictionary(items.map { ($0.number, $0.id) }, uniquingKeysWith: { first, _ in first })
+            return WorkDependencies(links: pairs.compactMap { source, target in
+                guard let from = byNumber[source], let to = byNumber[target] else { return nil }
+                return WorkItemLink(kind: .blocks, from: from, to: to)
+            }, items: items)
+        }
+    }
+
     public func attachments(for item: WorkItem) async throws -> [WorkAttachment] {
         let provider = self
         return try await off { _ in
@@ -314,10 +366,11 @@ extension AzureProjectsProvider {
 
     public func editComment(_ comment: WorkComment, body: String, on item: WorkItem) async throws {
         let project = item.container, number = item.number
-        let text = AzureJSON.text(["text": body])
+        // People the comment already mentions stay mentioned.
+        let text = AzureJSON.text(["text": AzureCommentFormat.html(body, mentions: AzureCommentFormat.mentions(in: comment.html ?? ""))])
         try await off { cli in
             try cli.request(method: "PATCH", project: project, path: "wit/workItems/\(number)/comments/\(comment.id)",
-                            body: text, contentType: "application/json", apiVersion: "7.1-preview.4")
+                            query: [("format", "html")], body: text, contentType: "application/json", apiVersion: "7.1-preview.4")
         }
     }
 

@@ -285,7 +285,7 @@ struct ChangesHeader: View {
         if let open {
             Button { open(pr) } label: { label }
                 .buttonStyle(.plain)
-                .help("Open pull request #\(pr.number), \(Self.stateText(pr).lowercased())")
+                .help(Text(verbatim: "Open pull request #\(pr.number), \(Self.stateText(pr).lowercased())"))
         } else {
             label
         }

@@ -170,7 +170,7 @@ public struct AzureProjectsProvider: ProjectsProvider {
                                            query: [("$expand", "reactions")], apiVersion: "7.1-preview.4")
             item.comments = (comments?.comments ?? []).map { comment in
                 WorkComment(id: "\(comment.id)", author: comment.createdBy.map(Self.person),
-                            body: Self.plainText(comment.text ?? ""), createdAt: comment.createdDate,
+                            body: AzureCommentFormat.markdown(comment.text ?? ""), createdAt: comment.createdDate,
                             url: "\(item.url)?discussionId=\(comment.id)", html: comment.text,
                             reactions: (comment.reactions ?? []).filter { ($0.count ?? 0) > 0 }.map {
                                 WorkReaction(id: $0.type, count: $0.count ?? 0, isMine: $0.isCurrentUserEngaged ?? false)
@@ -250,18 +250,12 @@ public struct AzureProjectsProvider: ProjectsProvider {
     }
 
     public func comment(_ body: String, on item: WorkItem) async throws {
-        let project = item.container, number = item.number
-        let text = AzureJSON.text(["text": body])
-        try await off { cli in
-            try cli.request(method: "POST", project: project, path: "wit/workItems/\(number)/comments",
-                            body: text, contentType: "application/json", apiVersion: "7.1-preview.4")
-        }
+        try await comment(body, mentions: [], on: item)
     }
 
-    /// With mentions the comment goes as HTML in which every character the
-    /// person typed is escaped, so the mention links are its only markup.
+    /// The Markdown goes as HTML that holds only its own formatting and the
+    /// mention links; anything typed that looks like markup is escaped.
     public func comment(_ body: String, mentions: [WorkPerson], on item: WorkItem) async throws {
-        guard !mentions.isEmpty else { return try await comment(body, on: item) }
         let project = item.container, number = item.number
         let text = AzureJSON.text(["text": AzureCommentFormat.html(body, mentions: mentions)])
         try await off { cli in
@@ -491,8 +485,9 @@ public struct AzureProjectsProvider: ProjectsProvider {
     }
 }
 
-/// Builds a comment's HTML from text the person typed. Everything is escaped,
-/// then each mention the Mention menu inserted becomes a link to that person.
+/// A comment between the HTML the server keeps and the Markdown shown and
+/// edited here. Only the formatting the body model knows is written, and all
+/// text is escaped, so nothing typed can become markup.
 enum AzureCommentFormat {
     static func escape(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
@@ -505,12 +500,37 @@ enum AzureCommentFormat {
         return "<a href=\"#\" data-vss-mention=\"version:2.0,\(escape(key))\">\(escape("@" + person.display))</a>"
     }
 
-    static func html(_ body: String, mentions: [WorkPerson]) -> String {
-        var html = escape(body)
-        for person in mentions {
-            let typed = escape("@" + person.display)
-            if let range = html.range(of: typed) { html.replaceSubrange(range, with: anchor(for: person)) }
+    static func html(_ markdown: String, mentions: [WorkPerson]) -> String {
+        // A mention is held as a character no one types while the text is
+        // escaped, so its link cannot be forged by what surrounds it.
+        func mark(_ index: Int) -> String { "\u{F8F0}\(index)\u{F8F1}" }
+        var left = Set(mentions.indices)
+        let body = RichBody.comment(markdown.filter { $0 != "\u{F8F0}" && $0 != "\u{F8F1}" }).mapText { text in
+            var text = text
+            for index in left.sorted(by: { mentions[$0].display.count > mentions[$1].display.count }) {
+                guard let range = text.range(of: "@" + mentions[index].display) else { continue }
+                text.replaceSubrange(range, with: mark(index))
+                left.remove(index)
+            }
+            return text
         }
-        return html.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "<br>")
+        var html = body.html
+        for (index, person) in mentions.enumerated() { html = html.replacingOccurrences(of: mark(index), with: anchor(for: person)) }
+        return html
+    }
+
+    /// The people a comment's HTML mentions, with the ids that link them.
+    static func mentions(in html: String) -> [WorkPerson] {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"<a\b[^>]*data-vss-mention="version:[0-9.]+,([^"]+)"[^>]*>@?([^<]*)</a>"#, options: .caseInsensitive) else { return [] }
+        let string = html as NSString
+        return regex.matches(in: html, range: NSRange(location: 0, length: string.length)).map { match in
+            let name = RichBody.fallbackPlainText(string.substring(with: match.range(at: 2)))
+            return WorkPerson(id: name, name: name, key: RichBody.fallbackPlainText(string.substring(with: match.range(at: 1))))
+        }
+    }
+
+    static func markdown(_ html: String) -> String {
+        RichBody.parse(html, webRoot: nil)?.markdown ?? AzureProjectsProvider.plainText(html)
     }
 }

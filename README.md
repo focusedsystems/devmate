@@ -100,6 +100,15 @@ Dragging a card between columns needs the app to declare the card type in its
 `Info.plist`, under `UTExportedTypeDeclarations`: identifier
 `systems.focused.devmate.work-card`, conforming to `public.data`.
 
+A provider with relations also gets a Map view, which draws how an item connects
+to its parents, its children and what it waits for. `descendants(of:)` and
+`dependencies()` are optional: with them a whole branch is read in one request,
+and without them it is read an item at a time as it is opened. Comments are
+written as formatted text or Markdown, and a provider always receives Markdown.
+
+`swift run ProjectsSnapshot <folder>` draws these views offscreen from made-up
+items.
+
 ## Development
 
 `DevelopmentView` is Pipelines, Pulls, Commits, Repos and Skills. It lists the

@@ -44,6 +44,7 @@ let package = Package(
             resources: [.copy("Fixtures")]
         ),
         .executableTarget(name: "ChangesInspectorSnapshot", dependencies: ["DevMateCore", "DevMateGit", "DevMateUI"]),
+        .executableTarget(name: "ProjectsSnapshot", dependencies: ["DevMateCore", "DevMateUI"]),
         .executableTarget(name: "RunDetailSnapshot", dependencies: ["DevMateCore", "DevMateUI"]),
         .testTarget(name: "DevMateGitTests", dependencies: ["DevMateCore", "DevMateGit"]),
         .testTarget(name: "DevMateGitHubTests", dependencies: ["DevMateCore", "DevMateGitHub"]),

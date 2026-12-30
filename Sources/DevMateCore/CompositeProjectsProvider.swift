@@ -304,6 +304,22 @@ public struct CompositeProjectsProvider: ProjectsProvider {
         try await host(of: item).relations(for: item)
     }
 
+    public func descendants(of item: WorkItem) async throws -> [WorkItem]? {
+        guard let index = hostIndex(for: item) else { throw Self.unowned(item.container) }
+        return try await hosts[index].provider.descendants(of: item).map { remember($0, host: index) }
+    }
+
+    /// Each host's own; one that cannot be read leaves the others showing.
+    public func dependencies() async throws -> WorkDependencies {
+        var all = WorkDependencies()
+        for (index, host) in hosts.enumerated() where host.provider.features.contains(.relations) {
+            guard let found = try? await host.provider.dependencies() else { continue }
+            all.links += found.links
+            all.items += remember(found.items, host: index)
+        }
+        return all
+    }
+
     public func attachments(for item: WorkItem) async throws -> [WorkAttachment] {
         try await host(of: item).attachments(for: item)
     }
