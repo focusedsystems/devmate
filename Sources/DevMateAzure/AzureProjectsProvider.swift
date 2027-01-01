@@ -318,11 +318,15 @@ public struct AzureProjectsProvider: ProjectsProvider {
     public func apply(_ change: WorkItemChange, to item: WorkItem) async throws {
         let operations = Self.changeOperations(change, current: item, workflow: workflow)
         guard !operations.isEmpty else { return }
-        let project = item.container, number = item.number
+        let project = item.container, number = item.number, guarded = change.ifRevision != nil
         let body = AzureJSON.text(operations)
         try await off { cli in
-            try cli.request(method: "PATCH", project: project, path: "wit/workitems/\(number)", body: body,
-                            contentType: "application/json-patch+json")
+            do {
+                try cli.request(method: "PATCH", project: project, path: "wit/workitems/\(number)", body: body,
+                                contentType: "application/json-patch+json")
+            } catch where guarded && Self.isRevisionRefusal(error.localizedDescription) {
+                throw WorkItemChangedError()
+            }
         }
     }
 

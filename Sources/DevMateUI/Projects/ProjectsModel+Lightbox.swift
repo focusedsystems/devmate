@@ -153,7 +153,7 @@ extension ProjectsModel {
         return false
     }
 
-    /// The item Edit works on: the lightbox's when it is up, else the
+    /// The item the Edit commands work on: the lightbox's when it is up, else the
     /// selected one.
     var itemToEdit: WorkItem? {
         if let id = lightbox?.current { return lightboxItems[id] }

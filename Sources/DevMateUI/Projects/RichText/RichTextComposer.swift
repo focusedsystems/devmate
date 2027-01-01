@@ -2,7 +2,7 @@ import AppKit
 import DevMateCore
 import SwiftUI
 
-/// An editor for a comment, as formatted text or as Markdown. The draft is a
+/// An editor for a comment or a description, as formatted text or as Markdown. The draft is a
 /// Markdown string either way, so it is kept, restored and posted as one.
 ///
 /// Typing does not touch `draft` on every keystroke: any change SwiftUI sees
@@ -11,13 +11,29 @@ import SwiftUI
 /// after a pause, at once when the draft goes from blank to written or back,
 /// and whenever the host calls `commit.flush()`.
 struct RichTextComposer: View {
+    /// What is being written. Each remembers its own choice of editor.
+    enum Purpose {
+        case comment, description
+
+        var modeKey: String {
+            switch self {
+            case .comment: "devmate.projects.commentEditor"
+            case .description: "devmate.projects.descriptionEditor"
+            }
+        }
+        var defaultMode: RichBody.EditMode { self == .comment ? .richText : .markdown }
+        var noun: String { self == .comment ? "comment" : "text" }
+        var lines: CGFloat { self == .comment ? 5 : 14 }
+    }
+
     @Binding var draft: String
     let accessibilityLabel: String
     var autoFocus = false
     let commit: ComposerCommit
     @ObservedObject var handle: RichEditorHandle
 
-    @AppStorage("devmate.projects.commentEditor") private var storedMode = RichBody.EditMode.richText.rawValue
+    private let purpose: Purpose
+    @AppStorage private var storedMode: String
     @State private var mode: RichBody.EditMode?
     @State private var markdownText = ""
     @State private var richInitial = NSAttributedString()
@@ -28,8 +44,19 @@ struct RichTextComposer: View {
 
     @Environment(\.devMateFontScale) private var scale
     private var baseSize: CGFloat { (13 * CGFloat(scale)).rounded() }
-    /// About five lines, with the text view's margins.
-    private var height: CGFloat { (baseSize * 1.32 * 5 + 12).rounded() }
+    /// The purpose's lines, with the text view's margins.
+    private var height: CGFloat { (baseSize * 1.32 * purpose.lines + 12).rounded() }
+
+    init(draft: Binding<String>, accessibilityLabel: String, autoFocus: Bool = false, commit: ComposerCommit,
+         handle: RichEditorHandle, purpose: Purpose = .comment) {
+        _draft = draft
+        self.accessibilityLabel = accessibilityLabel
+        self.autoFocus = autoFocus
+        self.commit = commit
+        self.handle = handle
+        self.purpose = purpose
+        _storedMode = AppStorage(wrappedValue: purpose.defaultMode.rawValue, purpose.modeKey)
+    }
 
     private var hooks: EditorHooks {
         EditorHooks(autoFocus: autoFocus, undo: undoHub.manager, accessibilityLabel: accessibilityLabel)
@@ -95,13 +122,13 @@ struct RichTextComposer: View {
         notice = nil
         if storedMode == RichBody.EditMode.richText.rawValue {
             if reasons.isEmpty { return prepare(.richText, draft) }
-            notice = Self.notice(reasons)
+            notice = blockerNotice(reasons)
         }
         prepare(.markdown, draft)
     }
 
-    static func notice(_ reasons: [String]) -> String {
-        "Rich Text would lose part of this comment: \(reasons.joined(separator: ", "))."
+    private func blockerNotice(_ reasons: [String]) -> String {
+        "Rich Text would lose part of this \(purpose.noun): \(reasons.joined(separator: ", "))."
     }
 
     private func prepare(_ new: RichBody.EditMode, _ markdown: String) {
@@ -123,7 +150,7 @@ struct RichTextComposer: View {
         if new == .richText {
             let reasons = RichBody.richTextBlockers(forComment: text)
             guard reasons.isEmpty else {
-                notice = Self.notice(reasons)
+                notice = blockerNotice(reasons)
                 return
             }
         }

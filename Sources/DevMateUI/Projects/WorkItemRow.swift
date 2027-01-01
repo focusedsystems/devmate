@@ -125,8 +125,9 @@ struct WorkItemList<Empty: View>: View {
     var body: some View {
         let rows = model.visible.sorted(using: model.sort.comparator)
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 14) {
                 WorkItemSortMenu(model: model)
+                ListFilterPickers(model: model)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12).padding(.vertical, 5)

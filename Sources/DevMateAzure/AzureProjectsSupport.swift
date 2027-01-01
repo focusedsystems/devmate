@@ -167,8 +167,24 @@ struct AzRelation: Decodable {
 
 struct AzWorkItem: Decodable {
     var id: Int
+    var rev: Int?
     var fields: [String: AzValue]
+    /// How each long text field is kept: `markdown` or `html`.
+    var multilineFieldsFormat: [String: String]?
     var relations: [AzRelation]?
+
+    func isMarkdown(_ name: String) -> Bool { multilineFieldsFormat?[name]?.lowercased() == "markdown" }
+
+    /// A long text field as Markdown, whichever way it is kept.
+    func markdown(_ name: String) -> String? {
+        text(name).map { text in
+            if isMarkdown(name) { return text }
+            // Text with no markup in an HTML field keeps its lines, which
+            // HTML would run together.
+            let isPlain = text.range(of: "</?[a-zA-Z][^>]*>", options: .regularExpression) == nil
+            return AzureCommentFormat.markdown(isPlain ? text.replacingScalars(["\n": "<br>"]) : text)
+        }
+    }
 
     func number(_ name: String) -> Double? {
         if case .number(let value)? = fields[name] { return value }
@@ -343,18 +359,18 @@ extension AzureProjectsProvider {
             else if let text = raw.text(name), !text.isEmpty { extra[key] = text }
         }
         for key in [WorkFieldKey.reproSteps, WorkFieldKey.acceptanceCriteria] {
-            if let name = AzField.map[key], let html = raw.text(name), !html.isEmpty { extra[key] = plainText(html) }
+            if let name = AzField.map[key], let text = raw.markdown(name), !text.isEmpty { extra[key] = text }
         }
         let description = raw.text("System.Description")
         let fullRead = full
-        return WorkItem(container: container, number: raw.id, title: raw.text("System.Title") ?? "", isOpen: open,
+        var item = WorkItem(container: container, number: raw.id, title: raw.text("System.Title") ?? "", isOpen: open,
                         stateName: state, resolution: open ? nil : .completed,
                         author: raw.person("System.CreatedBy").map(person), tags: tags,
                         people: raw.person("System.AssignedTo").map { [person($0)] } ?? [], plan: plan,
                         createdAt: raw.date("System.CreatedDate"), updatedAt: raw.date("System.ChangedDate"),
                         closedAt: raw.date("Microsoft.VSTS.Common.ClosedDate"),
                         url: "\(cli.organization)/\(AzureCLI.encode(container))/_workitems/edit/\(raw.id)",
-                        body: fullRead ? description.map(plainText) : nil, kind: raw.text("System.WorkItemType"),
+                        body: fullRead ? raw.markdown("System.Description") : nil, kind: raw.text("System.WorkItemType"),
                         area: raw.text("System.AreaPath"), priority: raw.number("Microsoft.VSTS.Common.Priority").map(Int.init),
                         dueDate: raw.date("Microsoft.VSTS.Scheduling.DueDate"),
                         boardColumn: raw.text("System.BoardColumn"), changedBy: raw.person("System.ChangedBy").map(person),
@@ -362,8 +378,10 @@ extension AzureProjectsProvider {
                         resolvedAt: raw.date("Microsoft.VSTS.Common.ResolvedDate"),
                         closedBy: raw.person("Microsoft.VSTS.Common.ClosedBy").map(person),
                         parentNumber: raw.number("System.Parent").map(Int.init), fields: extra.isEmpty ? nil : extra,
-                        bodyHTML: fullRead ? description : nil,
+                        bodyHTML: fullRead && !raw.isMarkdown("System.Description") ? description : nil,
                         searchText: description.map { String(plainText($0).prefix(searchTextLength)) })
+        if fullRead { item.revision = raw.rev }
+        return item
     }
 
     /// An iteration path is the node's path without the `Iteration` level
@@ -508,7 +526,16 @@ extension AzureProjectsProvider {
         for (key, value) in change.setFields.sorted(by: { $0.key < $1.key }) {
             operations += fieldOperations(key, value) ?? []
         }
+        // The server applies nothing when the item has moved past this version.
+        if let revision = change.ifRevision, !operations.isEmpty {
+            operations.insert(["op": "test", "path": "/rev", "value": revision], at: 0)
+        }
         return operations
+    }
+
+    /// Whether a change was refused because its `/rev` test did not match.
+    static func isRevisionRefusal(_ message: String) -> Bool {
+        message.contains("VS403351") || message.contains("changed by someone else") || message.contains("/rev")
     }
 
     // MARK: Text

@@ -15,12 +15,12 @@ let people = [WorkPerson(id: "sam@example.com", name: "Sam Example"), WorkPerson
               WorkPerson(id: "ash@example.com", name: "Ash Example")]
 
 func item(_ number: Int, _ kind: String, _ title: String, parent: Int? = nil, state: String = "Active", tags: [String] = [],
-          person: Int? = nil) -> WorkItem {
+          person: Int? = nil, in container: String = "orchard") -> WorkItem {
     let open = !["Closed", "Done"].contains(state)
-    return WorkItem(container: "orchard", number: number, title: title, isOpen: open, stateName: state,
+    return WorkItem(container: container, number: number, title: title, isOpen: open, stateName: state,
                     tags: tags.map { WorkTag(name: $0) }, people: person.map { [people[$0]] } ?? [],
                     createdAt: Date(timeIntervalSinceNow: -90 * 86400), updatedAt: Date(timeIntervalSinceNow: -Double(number % 17) * 40_000),
-                    url: "https://example.org/orchard/\(number)", kind: kind, priority: number % 4 + 1, parentNumber: parent)
+                    url: "https://example.org/\(container)/\(number)", kind: kind, priority: number % 4 + 1, parentNumber: parent)
 }
 
 let orchard: [WorkItem] = [
@@ -40,7 +40,15 @@ let orchard: [WorkItem] = [
     item(1113, "Bug", "Merging loses the colour of the second tag", parent: 111, tags: ["regression"], person: 2),
     item(1114, "Task", "Measure the index on a large library", parent: 111, state: "Closed", person: 1),
     item(140, "Issue", "Search field loses focus after a sync", state: "Active", tags: ["sync"], person: 2),
+    item(200, "Initiative", "Offline by default", person: 1, in: "meadow"),
+    item(210, "Workstream", "Keep edits made on a train", parent: 200, person: 1, in: "meadow"),
+    item(211, "Task", "Queue what could not be sent", parent: 210, state: "New", person: 1, in: "meadow"),
+    item(212, "Task", "Show what is waiting", parent: 210, person: 1, in: "meadow"),
+    item(213, "Bug", "Two queues start after sleep", parent: 210, state: "Resolved", person: 1, in: "meadow"),
+    item(310, "Deliverable", "Weekly harbour report", parent: 100, person: 1, in: "harbour"),
+    item(311, "Task", "Collect the figures", parent: 310, person: 1, in: "harbour"),
 ]
+let containers = ["orchard", "meadow", "harbour"]
 let byNumber = Dictionary(uniqueKeysWithValues: orchard.map { ($0.number, $0) })
 /// Each pair: the first has to finish before the second.
 let blocking = [(111, 122), (121, 111), (1111, 1113)]
@@ -48,13 +56,15 @@ let related = [(111, 140)]
 
 struct OrchardProvider: ProjectsProvider {
     var vocabulary: ProjectsVocabulary { .generic }
-    var features: ProjectFeatures { [.create, .edit, .comment, .commentEditing, .tags, .people, .queries, .relations, .boards, .assignedItems] }
+    var features: ProjectFeatures { [.create, .edit, .comment, .commentEditing, .tags, .people, .queries, .relations, .boards, .assignedItems, .fields, .plans] }
 
-    func items(in container: String) async throws -> [WorkItem] { orchard.filter(\.isOpen) }
+    func items(in container: String) async throws -> [WorkItem] { orchard.filter { $0.isOpen && $0.container == container } }
+    func assignedItems() async throws -> [WorkItem] { orchard.filter { $0.isOpen && $0.people.contains(people[1]) } }
     func currentPerson() async throws -> String? { people[1].id }
     func metadata(for container: String) async throws -> WorkMetadata {
         var metadata = WorkMetadata()
         metadata.people = people
+        metadata.plans = [WorkPlan(id: "s4", title: "Sprint 4", dueOn: Date(timeIntervalSinceNow: 9 * 86400))]
         return metadata
     }
 
@@ -68,6 +78,15 @@ struct OrchardProvider: ProjectsProvider {
                         createdAt: Date(timeIntervalSinceNow: -3600), url: nil, isOwn: true),
         ]
         return item
+    }
+
+    func fieldSchema(for item: WorkItem) async throws -> [WorkFieldDescriptor] {
+        [WorkFieldDescriptor(key: WorkFieldKey.state, label: "State", kind: .picker, options: ["New", "Active", "Resolved", "Closed"]),
+         WorkFieldDescriptor(key: WorkFieldKey.kind, label: "Type", kind: .picker, options: ["Task", "Bug", "Deliverable"]),
+         WorkFieldDescriptor(key: WorkFieldKey.priority, label: "Priority", kind: .picker, options: ["1", "2", "3", "4"]),
+         WorkFieldDescriptor(key: WorkFieldKey.area, label: "Area", kind: .picker, options: ["orchard", "orchard\\Storage"]),
+         WorkFieldDescriptor(key: WorkFieldKey.dueDate, label: "Due Date", kind: .date),
+         WorkFieldDescriptor(key: WorkFieldKey.effortRemaining, label: "Remaining Work", kind: .number)]
     }
 
     func relations(for item: WorkItem) async throws -> [WorkRelation] {
@@ -135,14 +154,15 @@ struct OrchardProvider: ProjectsProvider {
     return rep.representation(using: .png, properties: [:])
 }
 
-@MainActor func draw(_ name: String, _ width: CGFloat, _ height: CGFloat, settle: (ProjectsModel) -> Void) {
+@MainActor func draw(_ name: String, _ width: CGFloat, _ height: CGFloat, pencils: Bool = false, settle: (ProjectsModel) -> Void) {
     for dark in [false, true] {
         let suite = "ProjectsSnapshot.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { continue }
         defer { defaults.removePersistentDomain(forName: suite) }
-        let model = ProjectsModel(provider: OrchardProvider(), configuration: ProjectsConfiguration(containers: ["orchard"]),
+        let model = ProjectsModel(provider: OrchardProvider(), configuration: ProjectsConfiguration(containers: containers, rollupType: "Initiative"),
                                   defaults: defaults)
-        let view = ProjectsView(model: model, controls: .pane).background(Color(nsColor: .windowBackgroundColor))
+        let view = ProjectsView(model: model, controls: .pane)
+            .environment(\.devMateShowsPencils, pencils).background(Color(nsColor: .windowBackgroundColor))
         guard let png = render(view, size: NSSize(width: width, height: height), dark: dark, settle: { settle(model) }) else {
             print("could not draw \(name)")
             continue
@@ -155,6 +175,17 @@ struct OrchardProvider: ProjectsProvider {
 
 MainActor.assumeIsolated {
     let focus = "orchard#111"
+    draw("mine", 1500, 900) { $0.mode = .mine; $0.load(force: true) }
+    draw("mine-filtered", 1500, 900) { $0.mode = .mine; $0.query.container = "meadow"; $0.query.rollup = "Offline by default"; $0.selectedItemID = "meadow#210" }
+    draw("fields", 1700, 900, pencils: true) { $0.mode = .recent; $0.selectedItemID = focus }
+    draw("edit-description", 1700, 900, pencils: true) { model in
+        model.mode = .recent
+        model.selectedItemID = focus
+        for _ in 0..<100 where model.selectedFullItem?.body == nil { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+        model.editDescription()
+        model.editTitle()
+    }
+    draw("lightbox", 1600, 900, pencils: true) { $0.mode = .recent; $0.selectedItemID = focus; $0.presentLightbox(focus) }
     draw("recent", 1500, 900) { $0.mode = .recent; $0.selectedItemID = focus }
     draw("queries", 1900, 900) { $0.mode = .queries; $0.loadQueries(); $0.expandedQueryIDs = ["tree"]; $0.selectedItemID = focus }
     draw("board", 1500, 900) { $0.mode = .board }

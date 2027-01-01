@@ -163,7 +163,10 @@ extension WorkItemParts {
     /// the provider allows their address.
     @ViewBuilder
     var descriptionImages: some View {
-        let urls = WorkHTML.imageURLs(in: item.bodyHTML ?? "").filter { model.provider.allowsImage($0) }
+        // Only those the description does not already show in place.
+        let urls = WorkHTML.imageURLs(in: item.bodyHTML ?? "").filter {
+            model.provider.allowsImage($0) && item.body?.contains($0.absoluteString) != true
+        }
         if !urls.isEmpty, let loader = model.configuration.imageLoader {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
@@ -360,96 +363,6 @@ struct LinkToCodeButton: View {
     }
 }
 
-// MARK: - Edit All
-
-/// Every editable field of the item as a form, with Save All and Cancel.
-struct EditAllFieldsView: View {
-    @ObservedObject var model: ProjectsModel
-    let item: WorkItem
-    @State private var title = ""
-    @State private var bodyText = ""
-    @State private var values: [String: String] = [:]
-    @State private var saving = false
-    @State private var failure: String?
-
-    var body: some View {
-        let schema = model.schema(for: item).filter { !$0.isReadOnly }
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Edit All").devFont(.headline)
-            Form {
-                TextField("Title", text: $title)
-                ForEach(schema) { descriptor in field(descriptor) }
-                LabeledContent("Description") {
-                    TextEditor(text: $bodyText).devFont(.body).frame(minHeight: 140)
-                        .accessibilityLabel("Description")
-                }
-            }
-            .formStyle(.grouped)
-            if let failure {
-                Label(failure, systemImage: "exclamationmark.triangle").devFont(.callout).foregroundStyle(.orange)
-                    .textSelection(.enabled)
-            }
-            HStack {
-                if saving { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Cancel") { model.editingAllFields = false }.keyboardShortcut(.cancelAction)
-                Button("Save All") { save(schema) }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || saving)
-            }
-        }
-        .onAppear {
-            title = item.title
-            bodyText = item.body ?? ""
-            values = Dictionary(uniqueKeysWithValues: model.schema(for: item).map { ($0.key, model.currentValue(of: $0.key, in: item)) })
-        }
-    }
-
-    @ViewBuilder
-    private func field(_ descriptor: WorkFieldDescriptor) -> some View {
-        let binding = Binding(get: { values[descriptor.key] ?? "" }, set: { values[descriptor.key] = $0 })
-        switch descriptor.kind {
-        case .picker:
-            let options = model.options(for: descriptor, item: item)
-            Picker(descriptor.label, selection: binding) {
-                Text("None").tag("")
-                ForEach(options, id: \.self) { Text($0).tag($0) }
-            }
-        case .date:
-            DatePicker(descriptor.label, selection: Binding(
-                get: { WorkFieldKey.parseDate(binding.wrappedValue) ?? Date() },
-                set: { binding.wrappedValue = WorkFieldKey.format($0) }), displayedComponents: .date)
-        case .markdown:
-            LabeledContent(descriptor.label) {
-                TextEditor(text: binding).devFont(.body).frame(minHeight: 80)
-            }
-        case .number, .text:
-            TextField(descriptor.label, text: binding)
-        }
-    }
-
-    private func save(_ schema: [WorkFieldDescriptor]) {
-        saving = true
-        failure = nil
-        let changed = model.changedFields(values, from: item)
-        let newTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let earlier = model.actionError
-        model.actionError = nil
-        Task {
-            let done = await model.saveFields(changed, title: newTitle == item.title ? nil : newTitle,
-                                              body: bodyText == (item.body ?? "") ? nil : bodyText, on: item)
-            saving = false
-            if done {
-                model.actionError = earlier
-                model.editingAllFields = false
-            } else {
-                failure = model.actionError ?? "That did not save."
-                model.actionError = earlier
-            }
-        }
-    }
-}
-
 // MARK: - Comments
 
 /// One comment, with edit, delete and reactions where the provider has them.
@@ -496,7 +409,7 @@ struct WorkCommentView: View {
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             } else {
-                WorkMarkdown(content: comment.body, provider: model.provider)
+                WorkMarkdown(content: comment.body, provider: model.provider, imageLoader: model.configuration.imageLoader)
             }
             if model.features.contains(.reactions) { reactions }
         }

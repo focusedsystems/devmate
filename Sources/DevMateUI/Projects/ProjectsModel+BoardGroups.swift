@@ -45,7 +45,7 @@ extension ProjectsModel {
         guard let id = card.itemID, let item = displayedItems.first(where: { $0.id == id }) else {
             return query.container == nil || card.container == query.container
         }
-        return query.matches(item)
+        return activeQuery.matches(item)
     }
 
     /// The lanes of the open board under the open grouping.

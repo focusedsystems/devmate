@@ -162,8 +162,9 @@ public final class ProjectsModel: ObservableObject {
     @Published var lightboxAttachments: [WorkItem.ID: [WorkAttachment]] = [:]
     /// Attachments being downloaded, by attachment id.
     @Published public internal(set) var downloadingAttachments: Set<WorkAttachment.ID> = []
-    /// Edit-all mode in the detail, with Save All and Cancel.
-    @Published public var editingAllFields = false
+    /// The fields being edited in place, by item. Kept while another item is
+    /// open, so an edit is not lost by looking elsewhere.
+    @Published var fieldEdits: [WorkItem.ID: [WorkEditField: WorkFieldEdit]] = [:]
     /// The item a Create Branch sheet is open for.
     @Published public var branchTarget: WorkItem?
     /// A draft the New sheet opens with, such as an item's copy.
@@ -314,7 +315,8 @@ public final class ProjectsModel: ObservableObject {
     /// What the provider has said about how items connect.
     @Published var graphFacts = WorkGraphFacts() { didSet { cachedGraph = nil } }
     /// `graph`, until something it is built from changes.
-    var cachedGraph: WorkGraph?
+    var cachedGraph: WorkGraph? { didSet { if cachedGraph == nil { cachedRollups = nil } } }
+    var cachedRollups: [WorkItem.ID: String]?
     /// The item the map is about; nil shows every top item.
     @Published var mapFocus: WorkItem.ID? {
         didSet { defaults.set(mapFocus, forKey: key("map.focus")) }
@@ -338,7 +340,6 @@ public final class ProjectsModel: ObservableObject {
     @Published public var actionError: String?
     @Published public internal(set) var isWorking = false
     @Published public var showingNewItem = false
-    @Published public var editingItem = false
     @Published private var commentDrafts: [String: String] = [:]
     /// People the Mention menu put in each draft, which is never saved.
     var commentMentions: [String: [WorkPerson]] = [:]
@@ -451,7 +452,7 @@ public final class ProjectsModel: ObservableObject {
         case .recent, .all, .board, .map:
             base = displayedItems
         }
-        var rows = query.apply(base.filter(inHostFilter))
+        var rows = activeQuery.apply(base.filter(inHostFilter))
         if mode == .mine, let tile { rows = rows.filter { tile.matches($0, now: now) } }
         return rows
     }
@@ -716,7 +717,6 @@ public final class ProjectsModel: ObservableObject {
             links = []
             relations = []
             attachments = []
-            editingAllFields = false
         }
         isLoadingDetail = true
         detailError = nil
@@ -812,17 +812,17 @@ public final class ProjectsModel: ObservableObject {
 
     public func toggleTag(_ name: String, on item: WorkItem) {
         let has = item.tags.contains { $0.name == name }
-        Task { await change(item, WorkItemChange(addTags: has ? [] : [name], removeTags: has ? [name] : [])) }
+        Task { await saveNow(item, WorkItemChange(addTags: has ? [] : [name], removeTags: has ? [name] : [])) }
     }
 
     public func togglePerson(_ id: String, on item: WorkItem) {
         let has = item.people.contains { $0.id == id }
-        Task { await change(item, WorkItemChange(addPeople: has ? [] : [id], removePeople: has ? [id] : [])) }
+        Task { await saveNow(item, WorkItemChange(addPeople: has ? [] : [id], removePeople: has ? [id] : [])) }
     }
 
     public func setPlan(_ id: String?, on item: WorkItem) {
         guard id != item.plan?.id else { return }
-        Task { await change(item, WorkItemChange(plan: id.map { .set($0) } ?? .remove)) }
+        Task { await saveNow(item, WorkItemChange(plan: id.map { .set($0) } ?? .remove), field: .plan) }
     }
 
     /// Closes the item, after a confirmation when the configuration asks for one.
@@ -837,15 +837,6 @@ public final class ProjectsModel: ObservableObject {
 
     public func reopen(_ item: WorkItem) {
         Task { await change(item, WorkItemChange(state: .reopen)) }
-    }
-
-    /// Saves a new title and body. Returns false, leaving the sheet open, when
-    /// the provider refused.
-    public func saveEdit(_ item: WorkItem, title: String, body: String) async -> Bool {
-        let newTitle = title == item.title ? nil : title
-        let newBody = body == (item.body ?? "") ? nil : body
-        guard newTitle != nil || newBody != nil else { return true }
-        return await change(item, WorkItemChange(title: newTitle, body: newBody))
     }
 
     /// Adds a comment, and clears that item's draft only once it has posted.
@@ -887,7 +878,7 @@ public final class ProjectsModel: ObservableObject {
             items.removeAll { $0.id == summary.id }
             items.insert(summary, at: 0)
             markChanged(summary.id)
-            if !query.matches(summary) { query = IssueQuery(state: summary.isOpen ? .open : .all) }
+            if !activeQuery.matches(summary) { query = IssueQuery(state: summary.isOpen ? .open : .all) }
             if mode == .mine, !isMine(summary) { mode = .recent }
             if mode == .queries { mode = .recent }
             selectedItemID = summary.id

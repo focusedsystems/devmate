@@ -1,4 +1,5 @@
 import Foundation
+import DevMateCore
 import Testing
 @testable import DevMateAzure
 
@@ -56,5 +57,41 @@ import Testing
         let task = Task { try await pace.wait() }
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+    }
+}
+
+@Suite struct AzureDescriptionTests {
+    let cli = AzureCLI(organization: "https://devops.example.com/example", executable: nil)
+
+    private func item(_ fields: String, format: String = "") throws -> WorkItem {
+        let raw = try AzureJSON.decode(AzWorkItem.self, from: #"{"id":7,"rev":12,"fields":{"System.Title":"T",\#(fields)}\#(format)}"#)
+        return AzureProjectsProvider.workItem(raw, workflow: AzureWorkflow(), cli: cli, project: "Widgets")
+    }
+
+    @Test func readsHTMLAsMarkdownAndMarkdownAsItIs() throws {
+        let html = try item(#""System.Description":"<p>One <b>two</b></p><ul><li>three</li></ul>""#)
+        #expect(html.body?.contains("**two**") == true)
+        #expect(html.body?.contains("- three") == true)
+        #expect(html.bodyHTML != nil)
+        #expect(html.revision == 12)
+        let plain = try item(#""System.Description":"First line\nSecond line""#)
+        #expect(plain.body?.contains("First line") == true && plain.body?.contains("\n") == true)
+        let markdown = try item(#""System.Description":"Use `<T>` & **bold**""#,
+                                format: #","multilineFieldsFormat":{"System.Description":"markdown"}"#)
+        #expect(markdown.body == "Use `<T>` & **bold**")
+        #expect(markdown.bodyHTML == nil)
+    }
+
+    @Test func aGuardedChangeTestsTheVersionFirst() throws {
+        let current = try item(#""System.Description":"x""#)
+        let operations = AzureProjectsProvider.changeOperations(WorkItemChange(title: "New", ifRevision: 12), current: current,
+                                                                workflow: AzureWorkflow())
+        #expect(operations.count == 2)
+        #expect(operations[0]["op"] as? String == "test")
+        #expect(operations[0]["path"] as? String == "/rev")
+        #expect(operations[0]["value"] as? Int == 12)
+        #expect(AzureProjectsProvider.changeOperations(WorkItemChange(ifRevision: 12), current: current, workflow: AzureWorkflow()).isEmpty)
+        #expect(AzureProjectsProvider.isRevisionRefusal("VS403351: Test Operation for path /rev failed"))
+        #expect(!AzureProjectsProvider.isRevisionRefusal("Field is required"))
     }
 }

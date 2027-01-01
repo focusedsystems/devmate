@@ -24,7 +24,19 @@ struct WorkQueriesView: View {
                 GeometryReader { geo in
                     let compact = WorkListLayout.isCompact(geo.size.width)
                     VStack(spacing: 0) {
-                        if compact { compactHeader } else { columnHeader }
+                        if compact {
+                            compactHeader
+                        } else {
+                            if model.offersContainerPicker || model.offersRollupPicker {
+                                HStack(spacing: 14) {
+                                    ListFilterPickers(model: model)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 16).padding(.vertical, 5)
+                                Divider()
+                            }
+                            columnHeader
+                        }
                         Divider()
                         list(sections, compact: compact)
                     }
@@ -263,7 +275,7 @@ struct WorkQueriesView: View {
 
     /// The column titles as a menu, where the rows have no columns.
     private var compactHeader: some View {
-        HStack {
+        HStack(spacing: 14) {
             Menu {
                 Picker("Sort Rows By", selection: Binding(get: { model.queryRowSort?.column }, set: { column in
                     model.queryRowSort = column.map { WorkQueryRowSort(column: $0, ascending: model.queryRowSort?.ascending ?? true) }
@@ -289,6 +301,7 @@ struct WorkQueriesView: View {
             }
             .menuStyle(.borderlessButton).fixedSize().devFont(.caption)
             .help("Sort the rows in each query")
+            ListFilterPickers(model: model)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16).padding(.vertical, 5)

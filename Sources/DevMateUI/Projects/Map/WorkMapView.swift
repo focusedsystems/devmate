@@ -356,9 +356,8 @@ private struct WorkMapNodeView: View {
 
     var body: some View {
         HStack(spacing: 7 * zoom) {
-            WorkItemIcon(item: item)
+            WorkItemIcon(item: item, tint: isSelected ? .white : nil)
                 .font(.system(size: 14 * zoom))
-                .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(WorkKindStyle.color(item.kind)))
             VStack(alignment: .leading, spacing: 2 * zoom) {
                 Text(item.title)
                     .font(.system(size: 12.5 * zoom, weight: node.role == .focus ? .bold : .medium))
