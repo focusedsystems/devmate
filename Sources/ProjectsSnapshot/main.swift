@@ -45,6 +45,14 @@ let orchard: [WorkItem] = [
     item(211, "Task", "Queue what could not be sent", parent: 210, state: "New", person: 1, in: "meadow"),
     item(212, "Task", "Show what is waiting", parent: 210, person: 1, in: "meadow"),
     item(213, "Bug", "Two queues start after sleep", parent: 210, state: "Resolved", person: 1, in: "meadow"),
+    item(214, "Deliverable", "Say which copy of a note won", parent: 210, tags: ["conflicts", "copy", "history", "needs-review"], person: 1, in: "meadow"),
+    item(2141, "Task", "Keep both copies for a week", parent: 214, person: 1, in: "meadow"),
+    item(2142, "Task", "Show the two side by side", parent: 214, state: "New", tags: ["design"], person: 1, in: "meadow"),
+    item(220, "Workstream", "Open without a connection", parent: 200, person: 2, in: "meadow"),
+    item(221, "Deliverable", "Start from the last saved state", parent: 220, person: 1, in: "meadow"),
+    item(2211, "Task", "Measure a cold start", parent: 221, person: 1, in: "meadow"),
+    item(2212, "Bug", "A blank window when the disk is full", parent: 221, tags: ["regression"], person: 1, in: "meadow"),
+    item(230, "Task", "Reply to the survey", state: "New", person: 1, in: "meadow"),
     item(310, "Deliverable", "Weekly harbour report", parent: 100, person: 1, in: "harbour"),
     item(311, "Task", "Collect the figures", parent: 310, person: 1, in: "harbour"),
 ]
@@ -177,6 +185,9 @@ MainActor.assumeIsolated {
     let focus = "orchard#111"
     draw("mine", 1500, 900) { $0.mode = .mine; $0.load(force: true) }
     draw("mine-filtered", 1500, 900) { $0.mode = .mine; $0.query.container = "meadow"; $0.query.rollup = "Offline by default"; $0.selectedItemID = "meadow#210" }
+    draw("tree-initiative", 1500, 1000) { $0.mode = .mine; $0.query.rollup = "Offline by default"; $0.expandHierarchy(true); $0.selectedItemID = "meadow#214" }
+    draw("tree-all", 1500, 1000) { $0.mode = .mine; $0.expandHierarchy(true); $0.selectedItemID = "meadow#212" }
+    draw("tree-wide", 1500, 1000) { $0.mode = .mine; $0.expandHierarchy(true) }
     draw("fields", 1700, 900, pencils: true) { $0.mode = .recent; $0.selectedItemID = focus }
     draw("edit-description", 1700, 900, pencils: true) { model in
         model.mode = .recent

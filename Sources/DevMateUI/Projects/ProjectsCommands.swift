@@ -22,6 +22,18 @@ public struct ProjectsCommands: Commands {
     public init() {}
 
     public var body: some Commands {
+        // In the View menu, beside the system's own choices of what shows.
+        CommandGroup(after: .toolbar) {
+            Divider()
+            ForEach(ProjectsModel.ListStyle.allCases, id: \.self) { style in
+                Toggle(style.rawValue, isOn: Binding(get: { model?.offersHierarchy == true && model?.listStyle == style },
+                                                     set: { _ in model?.listStyle = style }))
+            }
+            .disabled(model?.offersHierarchy != true)
+            Button("Expand All") { model?.expandHierarchy(true) }.disabled(model?.showsHierarchy != true)
+            Button("Collapse All") { model?.expandHierarchy(false) }.disabled(model?.showsHierarchy != true)
+            Divider()
+        }
         CommandMenu("Projects") {
             Button("New Item…") { model?.showingNewItem = true }
                 .keyboardShortcut("n", modifiers: .command)

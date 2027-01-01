@@ -166,6 +166,11 @@ public struct CompositeProjectsProvider: ProjectsProvider {
         return remember([found], host: index)[0]
     }
 
+    public func items(numbered numbers: [Int], in container: String) async throws -> [WorkItem] {
+        guard let first = numbers.first, let index = hostIndex(container: container, number: first) else { return [] }
+        return remember(try await hosts[index].provider.items(numbered: numbers, in: container), host: index)
+    }
+
     public func fullItem(_ item: WorkItem) async throws -> WorkItem {
         guard let index = hostIndex(for: item) else { throw Self.unowned(item.container) }
         let found = try await hosts[index].provider.fullItem(item)

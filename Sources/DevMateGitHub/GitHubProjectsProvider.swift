@@ -277,7 +277,7 @@ public struct GitHubProjectsProvider: ProjectsProvider {
                         people: issue.assignees.map(person), plan: issue.milestone.map(plan),
                         createdAt: issue.createdAt, updatedAt: issue.updatedAt, closedAt: issue.closedAt,
                         url: issue.url, body: issue.body, comments: issue.comments?.map(comment),
-                        locked: issue.locked)
+                        locked: issue.locked, parentNumber: issue.parentNumber)
     }
 
     static func person(_ user: GitHubUser) -> WorkPerson { WorkPerson(id: user.login, name: user.name) }

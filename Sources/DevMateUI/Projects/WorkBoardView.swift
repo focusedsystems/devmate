@@ -195,7 +195,6 @@ private struct ItemCard: View {
                 Spacer(minLength: 0)
                 if isPending { ProgressView().controlSize(.mini) }
             }
-            Text(verbatim: "\(item.container) #\(item.number)").devFont(.caption).foregroundStyle(.secondary)
             if item.priority != nil || item.area != nil || item.dueDate != nil || item.kind != nil {
                 HStack(spacing: 6) {
                     if let kind = item.kind { Text(kind) }
@@ -220,6 +219,7 @@ private struct ItemCard: View {
                 Label(item.people.map(\.id).joined(separator: ", "), systemImage: "person")
                     .devFont(.caption).foregroundStyle(.secondary)
             }
+            Text(verbatim: "\(item.container) #\(item.number)").devFont(.caption).foregroundStyle(.tertiary)
         }
         .modifier(CardChrome(isSelected: isSelected, didFail: didFail))
         .opacity(isPending ? 0.65 : (item.isOpen ? 1 : 0.55))

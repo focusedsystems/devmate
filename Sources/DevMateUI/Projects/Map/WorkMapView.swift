@@ -365,11 +365,11 @@ private struct WorkMapNodeView: View {
                 if showsDetails {
                     HStack(spacing: 5 * zoom) {
                         if let link = node.role.linkTitle { Text(link).fontWeight(.semibold) }
-                        Text(verbatim: "#\(item.number)").monospacedDigit()
                         Circle().fill(isSelected ? .white : WorkStateColor.color(for: item)).frame(width: 7 * zoom, height: 7 * zoom)
                         Text(item.stateName)
                         if let progress { Text(progress) }
                         if blockers > 0 { Label("\(blockers)", systemImage: "hand.raised.fill").labelStyle(.titleAndIcon) }
+                        Text(verbatim: "#\(item.number)").monospacedDigit()
                     }
                     .font(.system(size: 10.5 * zoom))
                     .lineLimit(1)

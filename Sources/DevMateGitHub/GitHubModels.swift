@@ -502,6 +502,21 @@ public struct GitHubIssue: Codable, Hashable, Sendable, Identifiable {
     public var comments: [GitHubComment]?
     /// Only when read from an API that says so.
     public var locked: Bool?
+    /// The issue this one is a sub-issue of.
+    public var parent: Parent?
+
+    public struct Parent: Codable, Hashable, Sendable {
+        public var number: Int
+        public var url: String?
+    }
+
+    /// The parent's number when it is in the same repository.
+    public var parentNumber: Int? {
+        guard let parent else { return nil }
+        func repository(_ address: String) -> Substring? { address.range(of: "/issues/").map { address[..<$0.lowerBound] } }
+        guard let other = parent.url.flatMap(repository), let own = repository(url) else { return parent.number }
+        return other.lowercased() == own.lowercased() ? parent.number : nil
+    }
 
     public var id: String { "\(repo)#\(number)" }
     public var isOpen: Bool { state.uppercased() == "OPEN" }
@@ -529,7 +544,7 @@ public struct GitHubIssue: Codable, Hashable, Sendable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case repo, number, title, state, stateReason, author, labels, assignees, milestone
-        case createdAt, updatedAt, closedAt, url, body, comments
+        case createdAt, updatedAt, closedAt, url, body, comments, parent
     }
 
     public init(from decoder: Decoder) throws {
@@ -549,6 +564,7 @@ public struct GitHubIssue: Codable, Hashable, Sendable, Identifiable {
         url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         body = try c.decodeIfPresent(String.self, forKey: .body)
         comments = try? c.decodeIfPresent([GitHubComment].self, forKey: .comments)
+        parent = try? c.decodeIfPresent(Parent.self, forKey: .parent)
     }
 }
 

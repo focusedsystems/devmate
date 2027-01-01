@@ -6,12 +6,20 @@ import SwiftUI
 struct CopyTitleCell: View {
     @ObservedObject var model: ProjectsModel
     let item: WorkItem
+    /// Where the item is in a hierarchy, when the table shows one.
+    var place: WorkOutline.Row?
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 6) {
-            WorkItemIcon(item: item)
-            Text(item.title).devFont(.body).lineLimit(1).help(item.title)
+            // Taller than the cell, so the lines of two rows meet.
+            if let place { OutlineGutter(model: model, row: place).padding(.vertical, -6) }
+            WorkItemIcon(item: item).frame(width: place == nil ? nil : 20)
+            Text(item.title).devFont(.body, weight: place.map(OutlineWeight.title)).lineLimit(1).help(Text(verbatim: "#\(item.number) \(item.title)"))
+                .foregroundStyle(place?.isContext == true ? .secondary : .primary)
+            if let open = place.flatMap({ $0.hasChildren ? model.openBelow[$0.id] : nil }) {
+                Text("\(open) open").devFont(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
             if item.isLocked {
                 Image(systemName: "lock.fill").foregroundStyle(.secondary).help("Locked")
                     .accessibilityLabel("Locked")
@@ -78,6 +86,7 @@ struct WorkItemMenuItems: View {
         Divider()
         Button("Copy Title and Link") { WorkLinks.copy("\(item.title)\n\(item.url)", url: item.url) }
         Button("Copy Link") { WorkLinks.copy(item.url, url: item.url) }
+        Button("Copy ID") { WorkLinks.copy("\(item.number)") }
         Button("Copy Reference") { WorkLinks.copy(model.provider.reference(for: item)) }
         DevAgentMenuItems(model.agentContext(item), send: model.onSendToAgent)
         if model.features.contains(.delete), editable {

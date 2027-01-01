@@ -315,9 +315,24 @@ public final class ProjectsModel: ObservableObject {
     /// What the provider has said about how items connect.
     @Published var graphFacts = WorkGraphFacts() { didSet { cachedGraph = nil } }
     /// `graph`, until something it is built from changes.
-    var cachedGraph: WorkGraph? { didSet { if cachedGraph == nil { cachedRollups = nil; cachedProjects = nil } } }
+    var cachedGraph: WorkGraph? { didSet { if cachedGraph == nil { cachedRollups = nil; cachedProjects = nil; cachedOpenBelow = nil } } }
     var cachedRollups: [WorkItem.ID: String]?
     var cachedProjects: WorkProjects?
+    var cachedOpenBelow: [WorkItem.ID: Int]?
+    /// The list style chosen in each view, by mode.
+    @Published var listStyles: [String: String] {
+        didSet { defaults.set(listStyles, forKey: key("listStyles")) }
+    }
+    /// What the person opened or closed in each view's hierarchy.
+    @Published var outlineExpansion: [String: [WorkItem.ID: Bool]] {
+        didSet { defaults.set(outlineExpansion, forKey: key("outline.expanded")) }
+    }
+    /// The same while a search or a tile narrows the list, which opens every
+    /// level; not saved.
+    @Published var narrowedExpansion = NarrowedExpansion()
+    /// Parents already asked for, so one that cannot be read is asked once.
+    var askedParents: Set<WorkItem.ID> = []
+    var readingParents = false
     /// The item the map is about; nil shows every top item.
     @Published var mapFocus: WorkItem.ID? {
         didSet { defaults.set(mapFocus, forKey: key("map.focus")) }
@@ -380,6 +395,8 @@ public final class ProjectsModel: ObservableObject {
             initialMode = .recent
         }
         mode = initialMode
+        listStyles = defaults.dictionary(forKey: prefix + "listStyles") as? [String: String] ?? [:]
+        outlineExpansion = defaults.dictionary(forKey: prefix + "outline.expanded") as? [String: [WorkItem.ID: Bool]] ?? [:]
         mapFocus = defaults.string(forKey: prefix + "map.focus")
         mapShowsLinks = defaults.object(forKey: prefix + "map.links") as? Bool ?? true
         grouping = IssueGrouping(rawValue: defaults.string(forKey: prefix + "grouping") ?? "") ?? .plan
@@ -538,6 +555,7 @@ public final class ProjectsModel: ObservableObject {
 
     public func refresh() {
         dependenciesLoadedAt = nil
+        askedParents = []
         load(force: true)
         loadDetail()
         if mode == .queries { loadQueries() }
@@ -598,6 +616,7 @@ public final class ProjectsModel: ObservableObject {
             }
             if detail == nil { loadDetail() }
             refreshConnections()
+            readMissingParents()
         }
         loadPerson()
         loadBoards()
@@ -645,6 +664,7 @@ public final class ProjectsModel: ObservableObject {
             assignedProgress = nil
             isLoadingAssigned = false
             changedDuringAssigned = []
+            readMissingParents()
         }
     }
 

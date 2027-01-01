@@ -31,7 +31,10 @@ private final class VersionedHost: ProjectsProvider, @unchecked Sendable {
 
     func items(in container: String) async throws -> [WorkItem] { listed.filter { $0.container == container } }
     func assignedItems() async throws -> [WorkItem] { listed }
-    func item(container: String, number: Int) async throws -> WorkItem { now("\(container)#\(number)") }
+    func item(container: String, number: Int) async throws -> WorkItem {
+        guard let row = lock.withLock({ rows["\(container)#\(number)"] }) else { throw ProjectsProviderError("No such item.") }
+        return row
+    }
     func apply(_ change: WorkItemChange, to item: WorkItem) async throws {
         try lock.withLock {
             if !beforeApply.isEmpty { beforeApply.removeFirst()(&rows[item.id]!); rows[item.id]!.revision! += 1 }
