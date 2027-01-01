@@ -74,4 +74,13 @@ final class ProjectsTileGraphTests: XCTestCase {
         XCTAssertEqual(bars(graphs[.overdue]), [])
         XCTAssertNil(graphs[.blocked])
     }
+
+    func testATileCanShowTextAndReadItInFull() {
+        let bars: DevTileGraph = .bars([.init("M", name: "Monday", count: 59_200_000, text: "59.2M"), .init("T", name: "Tuesday", count: 7)])
+        let tile = DevMetricTile("Tokens", value: "59.2M", spokenValue: "59,200,000", graph: bars) {}
+        XCTAssertEqual(tile.spokenLabel, "Tokens, 59,200,000")
+        XCTAssertEqual(tile.spoken, "Monday 59.2M, Tuesday 7")
+        XCTAssertEqual(DevMetricTile("Share", value: "16%") {}.spokenLabel, "Share, 16%")
+        XCTAssertEqual(DevMetricTile("Items", value: 1_200) {}.spokenLabel, "Items, \(1_200.formatted())")
+    }
 }
