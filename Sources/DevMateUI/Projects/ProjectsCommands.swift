@@ -26,9 +26,11 @@ public struct ProjectsCommands: Commands {
             Button("New Item…") { model?.showingNewItem = true }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(model?.features.contains(.create) != true)
-            Button("Edit…") { model?.editingItem = true }
+            Button("Edit Title") { model?.editTitle() }
+                .disabled(model?.canEditOpenItem != true)
+            Button("Edit Description") { model?.editDescription() }
                 .keyboardShortcut("e", modifiers: .command)
-                .disabled(model?.selectedFullItem == nil || model?.features.contains(.edit) != true)
+                .disabled(model?.canEditOpenItem != true)
             Button("Open Lane on This Item") {
                 if let model, let item = model.selectedItem { model.openLane(on: item) }
             }

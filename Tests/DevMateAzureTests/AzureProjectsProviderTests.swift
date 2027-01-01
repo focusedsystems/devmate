@@ -20,7 +20,7 @@ import Testing
         #expect(item.tags.map(\.name) == ["alpha", "beta"])
         #expect(item.people.first?.id == "user@example.com" && item.people.first?.name == "Example User")
         #expect(item.plan?.title == "Sprint 1" && item.plan?.id == "Widgets\\Sprint 1")
-        #expect(item.body == "First line\nSecond & third")
+        #expect(item.body == "First line\n\nSecond & third")
         #expect(item.url == "https://devops.example.com/example/Widgets/_workitems/edit/12")
         #expect(item.updatedAt != nil)
     }

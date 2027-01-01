@@ -57,6 +57,8 @@ struct WorkMarkdown: View {
     let content: String
     let provider: any ProjectsProvider
     var emptyText = "No description."
+    /// Loads an allowed image with the app's sign-in, when it has one.
+    var imageLoader: (@Sendable (URL) async -> Data?)?
 
     var body: some View {
         if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -66,7 +68,7 @@ struct WorkMarkdown: View {
             // Markdown shows inserted text's tags as text, so they are left out.
             Markdown(content.replacingOccurrences(of: "</?(?:ins|u)>", with: "", options: .regularExpression))
                 .markdownTheme(.basic)
-                .markdownImageProvider(AllowlistedImageProvider(allows: allows, note: provider.vocabulary.imagePolicyNote))
+                .markdownImageProvider(AllowlistedImageProvider(allows: allows, note: provider.vocabulary.imagePolicyNote, loader: imageLoader))
                 .markdownInlineImageProvider(AllowlistedInlineImageProvider(allows: allows))
                 .textSelection(.enabled)
                 .environment(\.openURL, OpenURLAction { url in
@@ -81,10 +83,13 @@ struct WorkMarkdown: View {
 struct AllowlistedImageProvider: ImageProvider {
     let allows: @Sendable (URL?) -> Bool
     let note: String
+    var loader: (@Sendable (URL) async -> Data?)?
 
     @ViewBuilder
     func makeImage(url: URL?) -> some View {
-        if allows(url) {
+        if allows(url), let url, let loader {
+            AuthenticatedImage(url: url, loader: loader)
+        } else if allows(url) {
             DefaultImageProvider.default.makeImage(url: url)
         } else {
             Label("Image not loaded\(url?.host.map { " (\($0))" } ?? "")", systemImage: "photo")
@@ -179,26 +184,51 @@ enum WorkKindStyle {
         }
     }
 
-    static func color(_ kind: String?) -> Color {
-        switch (kind ?? "").lowercased() {
-        case "initiative", "epic", "bug": return .orange
-        case "workstream", "feature": return .purple
-        case "deliverable", "user story", "product backlog item", "story": return .green
-        case "task": return .yellow
-        case "issue", "impediment": return .pink
-        default: return .gray
+    /// A type's colours: one dark enough for white text and for an icon on a
+    /// light background, and a brighter one for an icon on a dark background.
+    struct Shade: Equatable {
+        let deep: UInt32, bright: UInt32
+
+        static func color(_ hex: UInt32) -> NSColor {
+            NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                    blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         }
     }
+
+    static func shade(_ kind: String?) -> Shade {
+        switch (kind ?? "").lowercased() {
+        case "initiative", "epic": return Shade(deep: 0xC2410C, bright: 0xFB923C)
+        case "workstream", "feature": return Shade(deep: 0x7E22CE, bright: 0xC084FC)
+        case "deliverable", "user story", "product backlog item", "story": return Shade(deep: 0x15803D, bright: 0x4ADE80)
+        case "task": return Shade(deep: 0xA16207, bright: 0xFACC15)
+        case "bug": return Shade(deep: 0xB91C1C, bright: 0xF87171)
+        case "issue", "impediment": return Shade(deep: 0xBE185D, bright: 0xF472B6)
+        default: return Shade(deep: 0x4B5563, bright: 0x9CA3AF)
+        }
+    }
+
+    /// For an icon, on whatever the window's background is.
+    static func color(_ kind: String?) -> Color {
+        let shade = shade(kind)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            Shade.color(appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? shade.bright : shade.deep)
+        })
+    }
+
+    /// Behind white text.
+    static func fill(_ kind: String?) -> Color { Color(nsColor: Shade.color(shade(kind).deep)) }
 }
 
 /// The type icon when the item has a type, else its open or closed icon.
 struct WorkItemIcon: View {
     let item: WorkItem
+    /// In place of the type's own colour, on a coloured background.
+    var tint: Color?
 
     var body: some View {
         if let kind = item.kind {
             Image(systemName: WorkKindStyle.symbol(kind))
-                .foregroundStyle(WorkKindStyle.color(kind))
+                .foregroundStyle(tint ?? WorkKindStyle.color(kind))
                 .help(kind)
                 .accessibilityLabel(kind)
         } else {
@@ -207,16 +237,25 @@ struct WorkItemIcon: View {
     }
 }
 
+/// An item's type in a pill. Every pill is the same width, so a column of
+/// them lines up, and white on a solid colour, so each can be read.
 struct WorkKindBadge: View {
     let kind: String
+    @Environment(\.devMateFontScale) private var scale
 
     var body: some View {
-        Label(kind, systemImage: WorkKindStyle.symbol(kind))
-            .devFont(.caption, weight: .medium)
-            .foregroundStyle(WorkKindStyle.color(kind))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(WorkKindStyle.color(kind).opacity(0.12), in: Capsule())
+        HStack(spacing: 4) {
+            Image(systemName: WorkKindStyle.symbol(kind)).imageScale(.small).frame(width: 12 * CGFloat(scale))
+            Text(kind).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .devFont(.caption, weight: .semibold)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 6)
+        .frame(width: (104 * CGFloat(scale)).rounded(), height: (18 * CGFloat(scale)).rounded())
+        .background(WorkKindStyle.fill(kind), in: Capsule())
+        .help(kind)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(kind)
     }
 }
 

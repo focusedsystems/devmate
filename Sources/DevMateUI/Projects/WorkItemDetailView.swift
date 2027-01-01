@@ -69,7 +69,7 @@ struct WorkItemDetailView: View {
         } discussion: {
             VStack(alignment: .leading, spacing: 12) { parts.comments }
         } composer: {
-            if model.features.contains(.comment) && parts.isFull && !model.editingAllFields {
+            if model.features.contains(.comment) && parts.isFull {
                 CommentComposer(model: model, item: item)
             }
         } side: {
@@ -86,7 +86,7 @@ struct WorkItemDetailView: View {
                 Divider()
                 parts.breadcrumb
                 reading(item, parts: parts)
-                if !model.editingAllFields && (parts.isFull || !parts.isLoading) {
+                if parts.isFull || !parts.isLoading {
                     if model.features.contains(.comment) { CommentComposer(model: model, item: item) }
                     parts.comments
                 }
@@ -100,10 +100,8 @@ struct WorkItemDetailView: View {
     private func reading(_ item: WorkItem, parts: WorkItemParts) -> some View {
         if !parts.isFull && parts.isLoading {
             ProgressView("Reading the \(words.itemNoun.lowercased())…").frame(maxWidth: .infinity)
-        } else if model.editingAllFields {
-            EditAllFieldsView(model: model, item: item)
         } else {
-            WorkMarkdown(content: item.body ?? "", provider: model.provider)
+            parts.longTexts
             parts.descriptionImages
             parts.mapSection
             parts.relationsSection
@@ -116,8 +114,7 @@ struct WorkItemDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 WorkStateIcon(item: item)
-                Text(item.title).devFont(.title3, weight: .semibold).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                parts.titleView
                 Spacer(minLength: 0)
                 if model.isWorking || model.isLoadingDetail { ProgressView().controlSize(.small) }
             }
@@ -136,7 +133,6 @@ struct WorkItemDetailView: View {
                     .fixedSize()
                 }
                 parts.laneButton
-                parts.editButton
                 parts.closeControl
                 Spacer(minLength: 0)
                 DevAgentButton(context: model.agentContext(item), send: model.onSendToAgent)
@@ -217,25 +213,6 @@ struct WorkItemParts {
     }
 
     @ViewBuilder
-    var editButton: some View {
-        if features.contains(.edit) {
-            if features.contains(.fields) {
-                Menu("Edit") {
-                    Button("Edit Title and Description…") { model.editingItem = true }
-                    Button("Edit All Fields") { model.editingAllFields = true }
-                }
-                .fixedSize()
-                .disabled(!isFull)
-                .help("Edit the item (⌘E)")
-            } else {
-                Button("Edit…") { model.editingItem = true }
-                    .disabled(!isFull)
-                    .help("Edit the title and description (⌘E)")
-            }
-        }
-    }
-
-    @ViewBuilder
     var closeControl: some View {
         if features.contains(.closeReopen) {
             if !item.isOpen {
@@ -261,24 +238,10 @@ struct WorkItemParts {
 
     // MARK: Metadata
 
-    private var known: WorkMetadata { model.metadata[item.container] ?? WorkMetadata() }
-
     /// Labels beside values, for the narrow pane.
     var metadataGrid: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-            GridRow {
-                rowTitle(words.state)
-                HStack(spacing: 6) {
-                    WorkStateIcon(item: item)
-                    Text(item.stateName).devFont(.body)
-                }
-            }
-            if let priority = item.priority { GridRow { rowTitle("Priority"); Text("\(priority)").devFont(.body) } }
-            if let area = item.area { GridRow { rowTitle("Area"); Text(area).devFont(.body).textSelection(.enabled) } }
-            if features.contains(.tags) { GridRow { rowTitle(words.tag + "s"); tagsValue } }
-            if features.contains(.people) { GridRow { rowTitle(words.person); peopleValue } }
-            if features.contains(.plans) { GridRow { rowTitle(words.plan); planValue } }
-            if features.contains(.linkedPullRequests) { GridRow { rowTitle("Pull Requests"); linksValue } }
+            ForEach(rows) { row in GridRow { rowTitle(row.title); row.view } }
         }
         .disabled(model.isWorking)
     }
@@ -286,19 +249,7 @@ struct WorkItemParts {
     /// Labels above values, for the lightbox's narrow fields column.
     var metadataStacked: some View {
         VStack(alignment: .leading, spacing: 14) {
-            field(words.state) {
-                HStack(spacing: 6) {
-                    WorkStateIcon(item: item)
-                    Text(item.stateName).devFont(.body)
-                }
-            }
-            if let kind = item.kind { field("Type") { Text(kind).devFont(.body) } }
-            if let priority = item.priority { field("Priority") { Text("\(priority)").devFont(.body) } }
-            if let area = item.area { field("Area") { Text(area).devFont(.body).textSelection(.enabled) } }
-            if features.contains(.tags) { field(words.tag + "s") { tagsValue } }
-            if features.contains(.people) { field(words.person) { peopleValue } }
-            if features.contains(.plans) { field(words.plan) { planValue } }
-            if features.contains(.linkedPullRequests) { field("Pull Requests") { linksValue } }
+            ForEach(rows) { row in field(row.title) { row.view } }
             Divider()
             field("Dates") { datesSection }
         }
@@ -322,67 +273,6 @@ struct WorkItemParts {
     private func rowTitle(_ text: String) -> some View {
         Text(text).devFont(.callout).foregroundStyle(.secondary)
     }
-
-    private var tagsValue: some View {
-        HStack(spacing: 6) {
-            TagFlow(tags: item.tags)
-            Menu {
-                ForEach(known.tags) { tag in
-                    Toggle(tag.name, isOn: Binding(get: { item.tags.contains { $0.name == tag.name } },
-                                                   set: { _ in model.toggleTag(tag.name, on: item) }))
-                }
-                if known.tags.isEmpty { Text("No \(words.tag.lowercased())s in \(item.container)") }
-            } label: {
-                Label("Edit \(words.tag)s", systemImage: "tag")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Add or remove \(words.tag.lowercased())s")
-        }
-    }
-
-    private var peopleValue: some View {
-        HStack(spacing: 6) {
-            Text(item.people.isEmpty ? "No one" : item.people.map(\.display).joined(separator: ", "))
-                .devFont(.body).foregroundStyle(item.people.isEmpty ? .secondary : .primary)
-            Menu {
-                ForEach(known.people) { person in
-                    Toggle(person.display, isOn: Binding(get: { item.people.contains { $0.id == person.id } },
-                                                         set: { _ in model.togglePerson(person.id, on: item) }))
-                }
-                if known.people.isEmpty { Text("No one can be assigned") }
-            } label: {
-                Label("Assign", systemImage: "person.badge.plus")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Assign or unassign people")
-        }
-    }
-
-    private var planValue: some View {
-        HStack(spacing: 8) {
-            planPicker
-            if let due = item.plan?.dueOn {
-                Text("Due \(due.formatted(date: .abbreviated, time: .omitted))")
-                    .devFont(.caption).foregroundStyle(due < Date() ? Color.red : Color.secondary)
-            }
-        }
-    }
-
-    private var planPicker: some View {
-        Picker(words.plan, selection: Binding(get: { item.plan?.id }, set: { model.setPlan($0, on: item) })) {
-            Text("None").tag(String?.none)
-            if let current = item.plan, !known.plans.contains(where: { $0.id == current.id }) {
-                Text(current.title).tag(Optional(current.id))
-            }
-            ForEach(known.plans) { Text($0.title).tag(Optional($0.id)) }
-        }
-        .labelsHidden()
-        .fixedSize()
-    }
-
-    private var linksValue: some View { linksList }
 
     // MARK: Comments
 
@@ -512,14 +402,12 @@ struct TagFlow: View {
 
 // MARK: - New and edit
 
-/// A sheet for a new item or for editing an item's title and body. It stays
-/// open with the text intact when the provider refuses.
+/// A sheet for a new item. It stays open with the text intact when the provider refuses.
 struct WorkItemEditorSheet: View {
     enum Mode {
         case create(container: String)
         /// A new item filled in from a draft, such as a copy of another.
         case draft(WorkItemDraft)
-        case edit(WorkItem)
     }
 
     @ObservedObject var model: ProjectsModel
@@ -540,29 +428,26 @@ struct WorkItemEditorSheet: View {
     @State private var saving = false
     @State private var failure: String?
     @FocusState private var titleFocused: Bool
+    @StateObject private var commit = ComposerCommit()
+    @StateObject private var handle = RichEditorHandle()
 
-    private var isCreate: Bool { if case .edit = mode { return false } else { return true } }
     private var words: ProjectsVocabulary { model.vocabulary }
 
     var body: some View {
         let known = model.metadata[container] ?? WorkMetadata()
         VStack(alignment: .leading, spacing: 12) {
-            Text(isCreate ? "New \(words.itemNoun)" : "Edit \(words.itemNoun)").devFont(.title3, weight: .semibold)
+            Text("New \(words.itemNoun)").devFont(.title3, weight: .semibold)
             Form {
-                if isCreate {
-                    Picker(words.container, selection: $container) {
-                        ForEach(model.configuration.containers, id: \.self) { Text($0).tag($0) }
-                    }
+                Picker(words.container, selection: $container) {
+                    ForEach(model.configuration.containers, id: \.self) { Text($0).tag($0) }
                 }
                 TextField("Title", text: $title)
                     .focused($titleFocused)
                 LabeledContent("Description") {
-                    TextEditor(text: $bodyText)
-                        .devFont(.body)
-                        .frame(minHeight: 180)
-                        .accessibilityLabel("Description")
+                    RichTextComposer(draft: $bodyText, accessibilityLabel: "Description", commit: commit, handle: handle,
+                                     purpose: .description)
                 }
-                if isCreate { createFields(known) }
+                createFields(known)
             }
             .formStyle(.grouped)
             if let failure {
@@ -574,13 +459,13 @@ struct WorkItemEditorSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(isCreate ? "Create \(words.itemNoun)" : "Save") { save() }
+                Button("Create \(words.itemNoun)") { save() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || saving)
             }
         }
         .padding(18)
-        .frame(width: 560)
+        .frame(width: 640)
         .onAppear {
             switch mode {
             case .create(let initial):
@@ -595,10 +480,6 @@ struct WorkItemEditorSheet: View {
                 kind = draft.kind
                 priority = draft.priority
                 area = draft.area
-            case .edit(let item):
-                container = item.container
-                title = item.title
-                bodyText = item.body ?? ""
             }
             model.loadMetadata(container)
             titleFocused = true
@@ -687,22 +568,17 @@ struct WorkItemEditorSheet: View {
 
     private func save() {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        commit.flush()
         saving = true
         failure = nil
         // The model's error line sits behind this sheet, so the sheet shows it.
         let earlier = model.actionError
         model.actionError = nil
         Task {
-            let done: Bool
-            switch mode {
-            case .create, .draft:
-                done = await model.create(WorkItemDraft(container: container, title: cleanTitle, body: bodyText,
+            let done = await model.create(WorkItemDraft(container: container, title: cleanTitle, body: bodyText,
                                                         tags: tags.sorted(), people: people.sorted(), plan: plan,
                                                         kind: kind, priority: priority, area: area, board: boardID,
                                                         status: status))
-            case .edit(let item):
-                done = await model.saveEdit(item, title: cleanTitle, body: bodyText)
-            }
             saving = false
             if done {
                 model.actionError = earlier

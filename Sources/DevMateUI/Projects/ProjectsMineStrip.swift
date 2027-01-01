@@ -148,14 +148,26 @@ struct ProjectsWidgetStrip: View {
     var body: some View {
         let states = model.stateCounts
         let kinds = model.kindCounts
+        let containers = model.containerCounts
         let rollup = model.rollupCounts
         let lists = model.topLists(limit: ProjectsWidgetLayout.listRows)
         if !(states.isEmpty && kinds.isEmpty && lists.isEmpty) {
             WidgetRowLayout(spacing: ProjectsWidgetLayout.spacing, minUnitWidth: ProjectsWidgetLayout.minUnitWidth) {
                 if !states.isEmpty { widget("By \(model.vocabulary.state)") { stateDonut(states) } }
-                if !kinds.isEmpty { widget("By Type") { bars(kinds, filtersKind: true) } }
+                if !containers.isEmpty {
+                    widget("By \(model.vocabulary.container)") {
+                        bars(containers, chosen: model.query.container) { model.query.container = $0 }
+                    }
+                }
+                if !kinds.isEmpty {
+                    widget("By Type") {
+                        bars(kinds, chosen: model.query.kinds.count == 1 ? model.query.kinds.first : nil) {
+                            model.query.kinds = $0.map { [$0] } ?? []
+                        }
+                    }
+                }
                 if !rollup.isEmpty, let type = model.configuration.rollupType {
-                    widget("By \(type)") { bars(rollup, filtersKind: false) }
+                    widget("By \(type)") { bars(rollup, chosen: model.query.rollup) { model.query.rollup = $0 } }
                 }
                 ForEach(lists) { list in widget(list.title) { topList(list) } }
             }
@@ -206,38 +218,47 @@ struct ProjectsWidgetStrip: View {
         }
     }
 
-    /// Label, bar and count on one grid row each. A bar of By Type is a
-    /// button that narrows the list to that type, and clicking it again
-    /// shows every type.
-    private func bars(_ counts: [WorkItemStats.Count], filtersKind: Bool) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-            ForEach(ProjectsBarRow.rows(counts, limit: ProjectsWidgetLayout.listRows)) { row in
-                let chosen = filtersKind && model.query.kinds == [row.label]
-                GridRow {
-                    Text(row.label).devFont(.caption).lineLimit(1).truncationMode(.tail)
-                        .foregroundStyle(chosen ? Color.accentColor : Color.primary)
-                        .frame(maxWidth: 160, alignment: .leading)
-                    GeometryReader { proxy in
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(Color.accentColor.opacity(filtersKind && !model.query.kinds.isEmpty && !chosen ? 0.35 : 1))
-                            .frame(width: max(3, proxy.size.width * row.fraction))
-                            .frame(maxHeight: .infinity, alignment: .center)
+    /// Label, bar and count on one grid row each. A row is a button that
+    /// narrows the list to what it counts, and clicking it again shows
+    /// everything.
+    private func bars(_ counts: [WorkItemStats.Count], chosen: String?,
+                      choose: @escaping (String?) -> Void) -> some View {
+        let limit = ProjectsWidgetLayout.listRows
+        // The chosen row always shows, even when it is not among the largest.
+        var shown = Array(counts.prefix(limit))
+        if let chosen, !shown.contains(where: { $0.label == chosen }), let row = counts.first(where: { $0.label == chosen }) {
+            shown[shown.count - 1] = row
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                ForEach(ProjectsBarRow.rows(shown, limit: limit)) { row in
+                    let isChosen = chosen == row.label
+                    GridRow {
+                        Text(row.label).devFont(.caption, weight: isChosen ? .semibold : nil).lineLimit(1).truncationMode(.tail)
+                            .frame(maxWidth: 160, alignment: .leading)
+                        GeometryReader { proxy in
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(Color.accentColor.opacity(chosen != nil && !isChosen ? 0.35 : 1))
+                                .frame(width: max(3, proxy.size.width * row.fraction))
+                                .frame(maxHeight: .infinity, alignment: .center)
+                        }
+                        .frame(minWidth: 40, maxWidth: .infinity)
+                        .frame(height: 12)
+                        Text("\(row.count)").devFont(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            .fixedSize()
+                            .gridColumnAlignment(.trailing)
                     }
-                    .frame(minWidth: 40, maxWidth: .infinity)
-                    .frame(height: 12)
-                    Text("\(row.count)").devFont(.caption).monospacedDigit().foregroundStyle(.secondary)
-                        .fixedSize()
-                        .gridColumnAlignment(.trailing)
+                    .contentShape(Rectangle())
+                    .onTapGesture { choose(isChosen ? nil : row.label) }
+                    .help(isChosen ? "Show everything again" : "Show only \(row.label)")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(row.label), \(row.count)")
+                    .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction { choose(isChosen ? nil : row.label) }
                 }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    guard filtersKind else { return }
-                    model.query.kinds = chosen ? [] : [row.label]
-                }
-                .help(filtersKind ? (chosen ? "Show every type again" : "Show only \(row.label)") : row.label)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(row.label), \(row.count)")
-                .accessibilityAddTraits(filtersKind ? .isButton : [])
+            }
+            if counts.count > shown.count {
+                Text("and \(counts.count - shown.count) more").devFont(.caption).foregroundStyle(.secondary)
             }
         }
     }

@@ -26,6 +26,11 @@ public struct IssueQuery: Equatable, Sendable, Codable {
     public var priorities: Set<Int> = []
     /// People's ids, which may include `IssueQuery.unassigned`.
     public var people: Set<String> = []
+    /// The title of the top-level item the work rolls up to. What rolls up to
+    /// it depends on how items connect, so whoever filters fills in
+    /// `rollupMembers`, which is never saved.
+    public var rollup: String?
+    public var rollupMembers: Set<WorkItem.ID>?
 
     public static let unassigned = "\u{0}unassigned"
     public static let noPlan = "\u{0}none"
@@ -42,7 +47,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         case tag = "label"
         case person = "assignee"
         case plan = "milestone"
-        case state, search, areas, iterations, kinds, priorities, people
+        case state, search, areas, iterations, kinds, priorities, people, rollup
     }
 
     public init(from decoder: Decoder) throws {
@@ -58,6 +63,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         kinds = try values.decodeIfPresent(Set<String>.self, forKey: .kinds) ?? []
         priorities = try values.decodeIfPresent(Set<Int>.self, forKey: .priorities) ?? []
         people = try values.decodeIfPresent(Set<String>.self, forKey: .people) ?? []
+        rollup = try values.decodeIfPresent(String.self, forKey: .rollup)
     }
 
     public init(container: String? = nil, tag: String? = nil, person: String? = nil, plan: String? = nil,
@@ -72,7 +78,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
 
     public var isFiltered: Bool {
         container != nil || tag != nil || person != nil || plan != nil || !search.isEmpty || !areas.isEmpty
-            || !iterations.isEmpty || !kinds.isEmpty || !priorities.isEmpty || !people.isEmpty
+            || !iterations.isEmpty || !kinds.isEmpty || !priorities.isEmpty || !people.isEmpty || rollup != nil
     }
 
     /// How many of the multi-value filters are on, for a badge.
@@ -87,6 +93,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         default: break
         }
         if let container, item.container != container { return false }
+        if rollup != nil, let rollupMembers, !rollupMembers.contains(item.id) { return false }
         if let tag, !item.tags.contains(where: { $0.name == tag }) { return false }
         if let person {
             if person == Self.unassigned {

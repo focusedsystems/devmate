@@ -186,6 +186,9 @@ public struct WorkItem: Codable, Hashable, Sendable, Identifiable {
     /// The start of the body, which a list read carries so a search can match
     /// it without reading every item in full.
     public var searchText: String?
+    /// The version of the item this was read from, on a full read from a
+    /// provider that numbers them.
+    public var revision: Int?
 
     public var isLocked: Bool {
         get { locked ?? false }
@@ -243,6 +246,7 @@ public struct WorkItem: Codable, Hashable, Sendable, Identifiable {
         copy.body = nil
         copy.bodyHTML = nil
         copy.comments = nil
+        copy.revision = nil
         return copy
     }
 
@@ -257,7 +261,10 @@ public struct WorkItem: Codable, Hashable, Sendable, Identifiable {
     public func applying(_ change: WorkItemChange, metadata: WorkMetadata = .init()) -> WorkItem {
         var item = self
         if let title = change.title { item.title = title }
-        if let body = change.body { item.body = body }
+        if let body = change.body {
+            item.body = body
+            item.bodyHTML = nil
+        }
         item.tags.removeAll { change.removeTags.contains($0.name) }
         for name in change.addTags where !item.tags.contains(where: { $0.name == name }) {
             item.tags.append(metadata.tags.first { $0.name == name } ?? WorkTag(name: name))
@@ -340,10 +347,16 @@ public struct WorkItemChange: Equatable, Sendable {
     /// `WorkFieldKey`'s or a field the provider's schema names.
     public var setFields: [String: String]
     public var locked: Bool?
+    /// The version the change was made from. A provider that numbers versions
+    /// refuses the change with `WorkItemChangedError` once that is not the
+    /// current one.
+    public var ifRevision: Int?
 
     public init(title: String? = nil, body: String? = nil, addTags: [String] = [], removeTags: [String] = [],
                 addPeople: [String] = [], removePeople: [String] = [], plan: PlanChange? = nil,
-                state: StateChange? = nil, setFields: [String: String] = [:], locked: Bool? = nil) {
+                state: StateChange? = nil, setFields: [String: String] = [:], locked: Bool? = nil,
+                ifRevision: Int? = nil) {
+        self.ifRevision = ifRevision
         self.setFields = setFields
         self.locked = locked
         self.title = title
@@ -355,6 +368,12 @@ public struct WorkItemChange: Equatable, Sendable {
         self.plan = plan
         self.state = state
     }
+}
+
+/// An item was changed by someone else since it was read.
+public struct WorkItemChangedError: LocalizedError, Sendable {
+    public init() {}
+    public var errorDescription: String? { "It was changed somewhere else since it was read." }
 }
 
 /// A new work item.

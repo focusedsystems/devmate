@@ -67,6 +67,6 @@ extension ProjectsModel {
         case .queries: base = queryItems
         case .recent, .all, .board, .map: base = displayedItems
         }
-        return query.apply(base).filter { host(of: $0)?.name == name }.count
+        return activeQuery.apply(base).filter { host(of: $0)?.name == name }.count
     }
 }

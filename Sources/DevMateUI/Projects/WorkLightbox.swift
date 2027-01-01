@@ -206,8 +206,7 @@ struct WorkItemLightboxDetail: View {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             WorkStateIcon(item: item)
-                            Text(item.title).devFont(.title3, weight: .semibold).textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
+                            parts.titleView
                         }
                         Text(parts.subtitle).devFont(.caption).foregroundStyle(.secondary)
                         parts.errorLine
@@ -215,10 +214,8 @@ struct WorkItemLightboxDetail: View {
                         Divider()
                         if !parts.isFull && parts.isLoading {
                             ProgressView("Reading the \(words.itemNoun.lowercased())…").frame(maxWidth: .infinity)
-                        } else if model.editingAllFields {
-                            EditAllFieldsView(model: model, item: item)
                         } else {
-                            WorkMarkdown(content: item.body ?? "", provider: model.provider)
+                            parts.longTexts
                             parts.descriptionImages
                             parts.mapSection
                             parts.relationsSection
@@ -276,7 +273,6 @@ struct WorkItemLightboxDetail: View {
             }
             .labelStyle(.iconOnly)
             .help("Open on \(words.siteName)")
-            parts.editButton
             parts.closeControl
         }
         .buttonStyle(.bordered)

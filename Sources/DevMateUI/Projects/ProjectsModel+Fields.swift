@@ -10,11 +10,12 @@ extension ProjectsModel {
     /// Sets one field by its key, such as `WorkFieldKey.priority`. An empty
     /// value clears it.
     public func setField(_ key: String, to value: String, on item: WorkItem) {
-        Task { await change(item, WorkItemChange(setFields: [key: value])) }
+        guard value != currentValue(of: key, in: item) else { return }
+        Task { await saveNow(item, WorkItemChange(setFields: [key: value]), field: .field(key)) }
     }
 
-    /// Saves several fields at once, with a new title or body, for Edit All.
-    /// Returns false, leaving the editor open, when the provider refused.
+    /// Saves several fields at once, with a new title or body. Returns false
+    /// when the provider refused.
     public func saveFields(_ values: [String: String], title: String? = nil, body: String? = nil,
                            on item: WorkItem) async -> Bool {
         let change = WorkItemChange(title: title, body: body, setFields: values)
@@ -22,7 +23,7 @@ extension ProjectsModel {
         return await self.change(item, change)
     }
 
-    /// The fields that differ between an item and edited values, so Save All
+    /// The fields that differ between an item and edited values, so a save
     /// sends only what changed.
     public func changedFields(_ edited: [String: String], from item: WorkItem) -> [String: String] {
         edited.filter { key, value in value != currentValue(of: key, in: item) }
@@ -385,8 +386,84 @@ extension ProjectsModel {
     /// Open items counted under the nearest ancestor of the configured
     /// rollup type; empty when the app named none.
     public var rollupCounts: [WorkItemStats.Count] {
-        guard let type = configuration.rollupType, !type.isEmpty else { return [] }
-        return WorkItemStats.rolledUp(widgetItems, rollupType: type, ancestors: displayedItems + assigned)
+        guard hasRollup else { return [] }
+        let titles = rollups
+        return WorkItemStats.ranked(widgetItems) { titles[$0.id] }
+    }
+
+    /// Mine's items by container, when there is more than one to compare.
+    public var containerCounts: [WorkItemStats.Count] {
+        offersContainerPicker ? WorkItemStats.byContainer(widgetItems) : []
+    }
+
+    private var hasRollup: Bool { configuration.rollupType?.isEmpty == false }
+
+    /// The title each item rolls up to, by item id: its nearest ancestor of
+    /// the rollup type, or the item itself.
+    var rollups: [WorkItem.ID: String] {
+        if let cachedRollups { return cachedRollups }
+        guard let type = configuration.rollupType, !type.isEmpty else { return [:] }
+        let graph = graph
+        var found: [WorkItem.ID: String] = [:]
+        for start in graph.items.values {
+            var path: [WorkItem.ID] = [], current = start, title: String?
+            while title == nil {
+                if let known = found[current.id] { title = known; break }
+                path.append(current.id)
+                if current.kind?.caseInsensitiveCompare(type) == .orderedSame {
+                    let name = current.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    title = name.isEmpty ? "\(type) \(current.number)" : name
+                } else if let parent = graph.parent(of: current.id), !path.contains(parent.id) {
+                    current = parent
+                } else {
+                    title = current.parentNumber == nil ? Self.noRollup : Self.unknownRollup
+                }
+            }
+            for id in path { found[id] = title }
+        }
+        cachedRollups = found
+        return found
+    }
+
+    /// Nothing of the rollup type is above the item.
+    static let noRollup = "Unassigned"
+    /// Its parent is not in any list that was read.
+    static let unknownRollup = "Unavailable"
+
+    /// The filters with what the rollup filter lets through filled in.
+    var activeQuery: IssueQuery {
+        guard let title = query.rollup, hasRollup else {
+            var query = query
+            query.rollup = nil
+            return query
+        }
+        var query = query
+        query.rollupMembers = Set(rollups.filter { $0.value == title }.keys)
+        return query
+    }
+
+    // MARK: The pickers over a list
+
+    var offersContainerPicker: Bool { pickerContainers.count > 1 }
+    var offersRollupPicker: Bool { hasRollup && !(pickerRollups.isEmpty && query.rollup == nil) }
+
+    /// The app's containers and any other a loaded item is in.
+    var pickerContainers: [String] {
+        let listed = configuration.containers
+        let others = Set(items.map(\.container)).union(assigned.map(\.container)).subtracting(listed)
+        return listed + others.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// The top items the open view's work rolls up to, within the chosen
+    /// container. The chosen one is always offered, so it can be seen and
+    /// cleared.
+    var pickerRollups: [String] {
+        let titles = rollups
+        let base = mode == .mine ? mineItems : mode == .queries ? queryItems : displayedItems
+        var found = Set(base.lazy.filter { self.query.container == nil || $0.container == self.query.container }.compactMap { titles[$0.id] })
+        if let chosen = query.rollup { found.insert(chosen) }
+        found.subtract([Self.noRollup, Self.unknownRollup])
+        return found.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     /// Top lists for the strip: what changed last, what is due soonest and

@@ -251,7 +251,7 @@ enum RichMarkdownWriter {
         }
         while index < chars.count {
             let c = chars[index]
-            if "\\*`[]<&~".contains(c) || (inTable && c == "|") || (c == "_" && !isInsideWord(chars, index)) { out += "\\" }
+            if "\\*`[]<~".contains(c) || (c == "&" && mayStartEntity(chars, index)) || (inTable && c == "|") || (c == "_" && !isInsideWord(chars, index)) { out += "\\" }
             out.append(c)
             index += 1
         }
@@ -265,6 +265,13 @@ extension RichMarkdownWriter {
     private static func startsHeading(_ chars: [Character]) -> Bool {
         let rest = chars.drop(while: { $0 == "#" })
         return rest.isEmpty || rest.first == " "
+    }
+
+    /// An ampersand before a space or a digit is only itself. At the end of a
+    /// run the next one may complete an entity, so it is escaped there.
+    private static func mayStartEntity(_ chars: [Character], _ index: Int) -> Bool {
+        guard index + 1 < chars.count else { return true }
+        return !(chars[index + 1].isWhitespace || chars[index + 1].isNumber)
     }
 
     /// An underscore between letters or digits is never emphasis.

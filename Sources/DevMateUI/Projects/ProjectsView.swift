@@ -77,9 +77,6 @@ public struct ProjectsView: View {
             } message: { item in
                 Text("\(item.title) will be removed.")
             }
-            .sheet(isPresented: $model.editingItem) {
-                if let item = model.itemToEdit { WorkItemEditorSheet(model: model, mode: .edit(item)) }
-            }
     }
 
     /// The view switch and its controls sit in the window's toolbar at every
@@ -325,6 +322,16 @@ struct ProjectsFilterPopover: View {
                 Text("All \(words.containerPlural)").tag(String?.none)
                 Divider()
                 ForEach(model.configuration.containers, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            if model.offersRollupPicker, let type = model.configuration.rollupType {
+                Picker(type, selection: $model.query.rollup) {
+                    Text("All \(type)s").tag(String?.none)
+                    Divider()
+                    ForEach(model.pickerRollups + [ProjectsModel.noRollup], id: \.self) { Text($0).tag(Optional($0)) }
+                    if model.query.rollup == ProjectsModel.unknownRollup {
+                        Text(ProjectsModel.unknownRollup).tag(Optional(ProjectsModel.unknownRollup))
+                    }
+                }
             }
             if model.features.contains(.tags) {
                 Picker(words.tag, selection: $model.query.tag) {
@@ -576,7 +583,17 @@ struct WorkItemTable: View {
             if WorkListLayout.isCompact(geo.size.width) {
                 WorkItemList(model: model) { emptyState }
             } else {
-                table
+                VStack(spacing: 0) {
+                    if model.offersContainerPicker || model.offersRollupPicker {
+                        HStack(spacing: 14) {
+                            ListFilterPickers(model: model)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        Divider()
+                    }
+                    table
+                }
             }
         }
     }
