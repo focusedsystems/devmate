@@ -11,6 +11,11 @@ public struct IssueQuery: Equatable, Sendable, Codable {
     }
 
     public var container: String?
+    /// A name from `WorkProjects`, or `IssueQuery.noProject`.
+    public var project: String?
+    /// How items divide into projects, filled in by whoever filters and never
+    /// saved. Without it `project` filters nothing.
+    public var projects: WorkProjects?
     public var tag: String?
     /// A person's id, or `IssueQuery.unassigned`.
     public var person: String?
@@ -34,6 +39,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
 
     public static let unassigned = "\u{0}unassigned"
     public static let noPlan = "\u{0}none"
+    public static let noProject = "\u{0}noproject"
     public static let noArea = "\u{0}noarea"
 
     /// Whether closed items show as well as open ones.
@@ -47,7 +53,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         case tag = "label"
         case person = "assignee"
         case plan = "milestone"
-        case state, search, areas, iterations, kinds, priorities, people, rollup
+        case state, search, areas, iterations, kinds, priorities, people, rollup, project
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +70,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         priorities = try values.decodeIfPresent(Set<Int>.self, forKey: .priorities) ?? []
         people = try values.decodeIfPresent(Set<String>.self, forKey: .people) ?? []
         rollup = try values.decodeIfPresent(String.self, forKey: .rollup)
+        project = try values.decodeIfPresent(String.self, forKey: .project)
     }
 
     public init(container: String? = nil, tag: String? = nil, person: String? = nil, plan: String? = nil,
@@ -78,7 +85,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
 
     public var isFiltered: Bool {
         container != nil || tag != nil || person != nil || plan != nil || !search.isEmpty || !areas.isEmpty
-            || !iterations.isEmpty || !kinds.isEmpty || !priorities.isEmpty || !people.isEmpty || rollup != nil
+            || !iterations.isEmpty || !kinds.isEmpty || !priorities.isEmpty || !people.isEmpty || rollup != nil || project != nil
     }
 
     /// How many of the multi-value filters are on, for a badge.
@@ -93,6 +100,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         default: break
         }
         if let container, item.container != container { return false }
+        if let project, let projects, projects.key(for: item) != project { return false }
         if rollup != nil, let rollupMembers, !rollupMembers.contains(item.id) { return false }
         if let tag, !item.tags.contains(where: { $0.name == tag }) { return false }
         if let person {

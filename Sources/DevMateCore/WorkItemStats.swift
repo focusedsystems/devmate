@@ -105,7 +105,6 @@ public struct WorkItemStats: Equatable, Sendable {
     }
 
     public static func byState(_ items: [WorkItem]) -> [Count] { ranked(items) { $0.stateName } }
-    public static func byContainer(_ items: [WorkItem]) -> [Count] { ranked(items) { $0.container } }
     public static func byKind(_ items: [WorkItem]) -> [Count] { ranked(items) { $0.kind } }
 
     /// Counts under the nearest ancestor of `rollupType`, walking each item's

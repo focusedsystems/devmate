@@ -27,7 +27,7 @@ struct WorkQueriesView: View {
                         if compact {
                             compactHeader
                         } else {
-                            if model.offersContainerPicker || model.offersRollupPicker {
+                            if model.offersProjectPicker || model.offersRollupPicker {
                                 HStack(spacing: 14) {
                                     ListFilterPickers(model: model)
                                     Spacer(minLength: 0)

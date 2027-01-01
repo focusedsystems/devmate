@@ -1,7 +1,7 @@
 import DevMateCore
 import SwiftUI
 
-/// The container and top-item pickers that sit over every list, next to its
+/// The project and top-item pickers that sit over every list, next to its
 /// sort menu, so the two filters used most are always in sight.
 struct ListFilterPickers: View {
     @ObservedObject var model: ProjectsModel
@@ -9,9 +9,9 @@ struct ListFilterPickers: View {
     private var words: ProjectsVocabulary { model.vocabulary }
 
     var body: some View {
-        if model.offersContainerPicker {
-            picker(words.container, all: "All \(words.containerPlural)", options: model.pickerContainers,
-                   selection: $model.query.container)
+        if model.offersProjectPicker {
+            picker(words.container, all: "All \(words.containerPlural)", options: model.pickerProjects,
+                   selection: $model.chosenProject)
         }
         if model.offersRollupPicker, let type = model.configuration.rollupType {
             picker(type, all: "All \(type)s", options: model.pickerRollups, selection: $model.query.rollup,

@@ -148,15 +148,15 @@ struct ProjectsWidgetStrip: View {
     var body: some View {
         let states = model.stateCounts
         let kinds = model.kindCounts
-        let containers = model.containerCounts
+        let projects = model.projectCounts
         let rollup = model.rollupCounts
         let lists = model.topLists(limit: ProjectsWidgetLayout.listRows)
         if !(states.isEmpty && kinds.isEmpty && lists.isEmpty) {
             WidgetRowLayout(spacing: ProjectsWidgetLayout.spacing, minUnitWidth: ProjectsWidgetLayout.minUnitWidth) {
                 if !states.isEmpty { widget("By \(model.vocabulary.state)") { stateDonut(states) } }
-                if !containers.isEmpty {
+                if !projects.isEmpty {
                     widget("By \(model.vocabulary.container)") {
-                        bars(containers, chosen: model.query.container) { model.query.container = $0 }
+                        bars(projects, chosen: model.chosenProject) { model.chosenProject = $0 }
                     }
                 }
                 if !kinds.isEmpty {
