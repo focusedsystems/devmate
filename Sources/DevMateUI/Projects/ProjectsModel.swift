@@ -315,8 +315,9 @@ public final class ProjectsModel: ObservableObject {
     /// What the provider has said about how items connect.
     @Published var graphFacts = WorkGraphFacts() { didSet { cachedGraph = nil } }
     /// `graph`, until something it is built from changes.
-    var cachedGraph: WorkGraph? { didSet { if cachedGraph == nil { cachedRollups = nil } } }
+    var cachedGraph: WorkGraph? { didSet { if cachedGraph == nil { cachedRollups = nil; cachedProjects = nil } } }
     var cachedRollups: [WorkItem.ID: String]?
+    var cachedProjects: WorkProjects?
     /// The item the map is about; nil shows every top item.
     @Published var mapFocus: WorkItem.ID? {
         didSet { defaults.set(mapFocus, forKey: key("map.focus")) }
@@ -503,7 +504,7 @@ public final class ProjectsModel: ObservableObject {
     }
 
     public var newItemContainer: String {
-        query.container ?? selectedItem?.container ?? configuration.defaultContainer
+        activeQuery.container ?? projects.divided ?? selectedItem?.container ?? configuration.defaultContainer
             ?? configuration.containers.first ?? ""
     }
 

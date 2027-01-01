@@ -43,7 +43,11 @@ extension ProjectsModel {
     /// Whether the filters leave a card of the open board.
     func boardCardIsVisible(_ card: WorkBoardCard) -> Bool {
         guard let id = card.itemID, let item = displayedItems.first(where: { $0.id == id }) else {
-            return query.container == nil || card.container == query.container
+            let active = activeQuery
+            if let project = active.project, let projects = active.projects {
+                return card.item.map { projects.key(for: $0) == project } ?? false
+            }
+            return active.container == nil || card.container == active.container
         }
         return activeQuery.matches(item)
     }

@@ -190,7 +190,7 @@ final class ProjectsInPlaceTests: XCTestCase {
             item("identity", 21), item("identity", 22, parent: 999),
         ], rollup: "Initiative")
         model.mode = .mine
-        XCTAssertEqual(model.containerCounts.map { "\($0.label) \($0.count)" }, ["identity 3", "cloud 2", "plans 2"])
+        XCTAssertEqual(model.projectCounts.map { "\($0.label) \($0.count)" }, ["identity 3", "cloud 2", "plans 2"])
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: model.rollupCounts.map { ($0.label, $0.count) }),
                        ["Faster": 3, "Calmer": 2, "Unassigned": 1, "Unavailable": 1])
         XCTAssertEqual(model.pickerRollups, ["Calmer", "Faster"])
@@ -211,11 +211,60 @@ final class ProjectsInPlaceTests: XCTestCase {
         XCTAssertEqual(model.visible.count, 7)
     }
 
+    /// All the work in one container, divided by area, in an app that also
+    /// names containers with nothing in them.
+    func testOneContainerDividesByTheLevelUnderIt() async {
+        func at(_ number: Int, _ area: String, in container: String = "Work", parent: Int? = nil, kind: String = "Task") -> WorkItem {
+            var row = item(container, number, kind: kind, title: kind == "Initiative" ? "Top \(number)" : nil, parent: parent)
+            row.area = area
+            return row
+        }
+        var rows = [at(1, "Work", kind: "Initiative"), at(2, "Work\\Garden", kind: "Initiative")]
+        rows += (10..<18).map { at($0, $0 % 2 == 0 ? "Work\\Garden\\Beds" : "Work\\Garden\\Paths", parent: 2) }
+        rows += (20..<25).map { at($0, "Work\\Kitchen", parent: 1) }
+        rows += [at(30, "Work\\Roof\\Tiles"), at(40, "Kitchen", in: "Kitchen")]
+        let (model, _) = await open(rows, rollup: "Initiative")
+        model.mode = .mine
+        XCTAssertEqual(model.projects.divided, "Work", "one stray elsewhere changes nothing")
+        XCTAssertEqual(model.projectCounts.map { "\($0.label) \($0.count)" }, ["Garden 9", "Kitchen 6", "No \(model.vocabulary.container) 1", "Roof 1"])
+        XCTAssertEqual(model.pickerProjects, ["Garden", "Kitchen", "Roof", "No \(model.vocabulary.container)"])
+        for count in model.projectCounts {
+            model.chosenProject = count.label
+            XCTAssertEqual(model.chosenProject, count.label)
+            XCTAssertEqual(model.visible.count, count.count, count.label)
+        }
+        model.chosenProject = "Garden"
+        XCTAssertEqual(model.pickerRollups, ["Top 2"])
+        XCTAssertEqual(model.newItemContainer, "Work")
+        XCTAssertTrue(model.query.isFiltered)
+        let saved = try? JSONDecoder().decode(IssueQuery.self, from: JSONEncoder().encode(model.query))
+        XCTAssertEqual(saved, model.query)
+        model.chosenProject = nil
+        // A filter saved on the whole container shows all of it.
+        model.query.container = "Work"
+        XCTAssertNil(model.chosenProject)
+        XCTAssertEqual(model.visible.count, rows.count)
+    }
+
+    func testSeveralContainersStayProjectsWhateverTheirAreas() {
+        func at(_ container: String, _ number: Int, _ area: String?) -> WorkItem {
+            var row = item(container, number)
+            row.area = area
+            return row
+        }
+        let split = [at("one", 1, "one\\a"), at("one", 2, "one\\b"), at("two", 3, "two\\a")]
+        XCTAssertNil(WorkProjects(items: split).divided)
+        XCTAssertNil(WorkProjects(items: [at("one", 1, "one\\a"), at("one", 2, "one\\a\\x")]).divided)
+        let mixed = WorkProjects(items: [at("one", 1, "one\\a"), at("one", 2, "one\\b"), at("repo", 3, nil), at("repo", 4, nil)])
+        XCTAssertEqual(mixed.divided, "one")
+        XCTAssertEqual(mixed.key(for: at("repo", 3, nil)), "repo", "a repository is still a project")
+    }
+
     func testOneContainerNeedsNoPickerOrChart() async {
         let (model, _) = await open([item("alpha", 1)])
-        XCTAssertFalse(model.offersContainerPicker)
+        XCTAssertFalse(model.offersProjectPicker)
         XCTAssertFalse(model.offersRollupPicker)
-        XCTAssertEqual(model.containerCounts, [])
+        XCTAssertEqual(model.projectCounts, [])
     }
 
     // MARK: Colours

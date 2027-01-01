@@ -177,7 +177,7 @@ extension ProjectsModel {
         }
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled, query.search == search else { return }
-        let containers = query.container.map { [$0] } ?? configuration.containers
+        let containers = activeQuery.container.map { [$0] } ?? configuration.containers
         for container in containers.prefix(Self.readLimit) {
             if let found = try? await provider.item(container: container, number: number) {
                 guard !Task.isCancelled, query.search == search else { return }

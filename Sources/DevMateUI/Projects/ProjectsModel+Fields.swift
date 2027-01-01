@@ -391,9 +391,44 @@ extension ProjectsModel {
         return WorkItemStats.ranked(widgetItems) { titles[$0.id] }
     }
 
-    /// Mine's items by container, when there is more than one to compare.
-    public var containerCounts: [WorkItemStats.Count] {
-        offersContainerPicker ? WorkItemStats.byContainer(widgetItems) : []
+    /// Mine's items by project, when there is more than one to compare.
+    public var projectCounts: [WorkItemStats.Count] {
+        guard offersProjectPicker else { return [] }
+        let projects = projects
+        return WorkItemStats.ranked(widgetItems) { projectTitle(projects.key(for: $0)) }
+    }
+
+    /// How the loaded work divides into projects.
+    var projects: WorkProjects {
+        if let cachedProjects { return cachedProjects }
+        let found = WorkProjects(items: items + assigned)
+        cachedProjects = found
+        return found
+    }
+
+    var noProjectTitle: String { "No \(vocabulary.container)" }
+
+    private func projectTitle(_ key: String) -> String { key == IssueQuery.noProject ? noProjectTitle : key }
+
+    /// The project the lists are narrowed to, by the name the chart and the
+    /// pickers show. A plain container filters as one, so a new item and a
+    /// search by number go to it.
+    var chosenProject: String? {
+        get {
+            if projects.divided == nil { return query.container }
+            return query.project.map(projectTitle) ?? (query.container == projects.divided ? nil : query.container)
+        }
+        set {
+            var query = query
+            if projects.divided == nil {
+                query.container = newValue
+                query.project = nil
+            } else {
+                query.container = nil
+                query.project = newValue == noProjectTitle ? IssueQuery.noProject : newValue
+            }
+            self.query = query
+        }
     }
 
     private var hasRollup: Bool { configuration.rollupType?.isEmpty == false }
@@ -432,35 +467,54 @@ extension ProjectsModel {
 
     /// The filters with what the rollup filter lets through filled in.
     var activeQuery: IssueQuery {
+        var query = query
+        let projects = projects
+        if let divided = projects.divided {
+            query.projects = projects
+            // Saved before the container was divided: all of it, not a part.
+            if query.container == divided { query.container = nil }
+        } else {
+            query.project = nil
+        }
         guard let title = query.rollup, hasRollup else {
-            var query = query
             query.rollup = nil
             return query
         }
-        var query = query
         query.rollupMembers = Set(rollups.filter { $0.value == title }.keys)
         return query
     }
 
     // MARK: The pickers over a list
 
-    var offersContainerPicker: Bool { pickerContainers.count > 1 }
+    var offersProjectPicker: Bool { pickerProjects.count > 1 }
     var offersRollupPicker: Bool { hasRollup && !(pickerRollups.isEmpty && query.rollup == nil) }
 
-    /// The app's containers and any other a loaded item is in.
-    var pickerContainers: [String] {
+    /// The projects the loaded work is in, or the app's containers and any
+    /// other a loaded item is in. The chosen one is always offered.
+    var pickerProjects: [String] {
+        let projects = projects
+        if projects.divided != nil {
+            var keys = Set(items.map(projects.key)).union(assigned.map(projects.key))
+            let hasTop = keys.remove(IssueQuery.noProject) != nil || query.project == IssueQuery.noProject
+            if let chosen = chosenProject, chosen != noProjectTitle { keys.insert(chosen) }
+            return keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } + (hasTop ? [noProjectTitle] : [])
+        }
         let listed = configuration.containers
         let others = Set(items.map(\.container)).union(assigned.map(\.container)).subtracting(listed)
         return listed + others.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     /// The top items the open view's work rolls up to, within the chosen
-    /// container. The chosen one is always offered, so it can be seen and
+    /// project. The chosen one is always offered, so it can be seen and
     /// cleared.
     var pickerRollups: [String] {
         let titles = rollups
         let base = mode == .mine ? mineItems : mode == .queries ? queryItems : displayedItems
-        var found = Set(base.lazy.filter { self.query.container == nil || $0.container == self.query.container }.compactMap { titles[$0.id] })
+        let active = activeQuery
+        var scope = IssueQuery(container: active.container, state: .all)
+        scope.project = active.project
+        scope.projects = active.projects
+        var found = Set(base.lazy.filter(scope.matches).compactMap { titles[$0.id] })
         if let chosen = query.rollup { found.insert(chosen) }
         found.subtract([Self.noRollup, Self.unknownRollup])
         return found.sorted { $0.localizedStandardCompare($1) == .orderedAscending }

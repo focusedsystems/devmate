@@ -318,10 +318,10 @@ struct ProjectsFilterPopover: View {
                 ForEach(IssueQuery.StateFilter.allCases, id: \.self) { Text(words.title(for: $0)).tag($0) }
             }
             .pickerStyle(.segmented)
-            Picker(words.container, selection: $model.query.container) {
+            Picker(words.container, selection: $model.chosenProject) {
                 Text("All \(words.containerPlural)").tag(String?.none)
                 Divider()
-                ForEach(model.configuration.containers, id: \.self) { Text($0).tag(Optional($0)) }
+                ForEach(model.pickerProjects, id: \.self) { Text($0).tag(Optional($0)) }
             }
             if model.offersRollupPicker, let type = model.configuration.rollupType {
                 Picker(type, selection: $model.query.rollup) {
@@ -584,7 +584,7 @@ struct WorkItemTable: View {
                 WorkItemList(model: model) { emptyState }
             } else {
                 VStack(spacing: 0) {
-                    if model.offersContainerPicker || model.offersRollupPicker {
+                    if model.offersProjectPicker || model.offersRollupPicker {
                         HStack(spacing: 14) {
                             ListFilterPickers(model: model)
                             Spacer(minLength: 0)
