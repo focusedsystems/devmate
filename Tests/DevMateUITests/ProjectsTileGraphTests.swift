@@ -1,0 +1,77 @@
+import DevMateCore
+import XCTest
+@testable import DevMateUI
+
+@MainActor
+final class ProjectsTileGraphTests: XCTestCase {
+    private func item(_ number: Int, state: String = "Active", created: Date? = nil, updated: Date? = nil, due: Date? = nil) -> WorkItem {
+        var item = WorkItem(container: "alpha", number: number, title: "Item \(number)", stateName: state, people: [WorkPerson(id: "me")],
+                            createdAt: created, updatedAt: updated)
+        item.dueDate = due
+        return item
+    }
+
+    private func model(_ items: [WorkItem]) -> ProjectsModel {
+        struct Host: ProjectsProvider {
+            var vocabulary: ProjectsVocabulary { .generic }
+            var features: ProjectFeatures { [] }
+            func items(in container: String) async throws -> [WorkItem] { [] }
+            func item(container: String, number: Int) async throws -> WorkItem { throw ProjectsProviderError("No such item.") }
+        }
+        let model = ProjectsModel(provider: Host(), configuration: ProjectsConfiguration(containers: ["alpha"]),
+                                  defaults: UserDefaults(suiteName: "devmate.tests." + UUID().uuidString)!)
+        model.setPersonForTesting("me")
+        model.items = items
+        model.mode = .mine
+        return model
+    }
+
+    private func bars(_ graph: DevTileGraph?) -> [Int] { if case .bars(let bars)? = graph { bars.map(\.count) } else { [] } }
+
+    func testEachWeekTileIsTheSumOfItsDays() {
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 15, minute: 0, second: 0, of: Date())!
+        func day(_ ago: Int, hour: Int) -> Date {
+            calendar.date(bySettingHour: hour, minute: 0, second: 0, of: calendar.date(byAdding: .day, value: -ago, to: now)!)!
+        }
+        // The seventh day back is out, even in the hours a rolling week has.
+        let items = [item(1, created: day(0, hour: 1)), item(2, created: day(0, hour: 14)), item(3, created: day(2, hour: 23)),
+                     item(4, created: day(6, hour: 0)), item(5, created: day(7, hour: 23)), item(6)]
+        let stats = WorkItemStats(items, now: now)
+        let drawn = bars(model(items).tileGraphs(stats, now: now)[.newThisWeek])
+        XCTAssertEqual(drawn, [1, 0, 0, 0, 1, 0, 2])
+        XCTAssertEqual(drawn.reduce(0, +), stats.count(.newThisWeek))
+    }
+
+    func testLateAndQuietItemsAreGroupedByAge() {
+        let now = Date()
+        func ago(_ days: Double) -> Date { now.addingTimeInterval(-days * 86_400) }
+        let items = [item(1, updated: ago(1), due: ago(2)), item(2, updated: ago(31), due: ago(10)), item(3, updated: ago(70), due: ago(40)),
+                     item(4, updated: ago(200), due: ago(100)), item(5, updated: ago(0), due: ago(-3))]
+        let stats = WorkItemStats(items, now: now)
+        let graphs = model(items).tileGraphs(stats, now: now)
+        XCTAssertEqual(bars(graphs[.overdue]), [1, 1, 2])
+        XCTAssertEqual(bars(graphs[.stale]), [1, 1, 1])
+        XCTAssertEqual(bars(graphs[.stale]).reduce(0, +), stats.count(.stale))
+    }
+
+    func testStatesFollowTheWorkAndFilterTheList() {
+        let states = ["Active", "Active", "Active", "New", "New", "Resolved", "Testing", "Testing", "Waiting"]
+        let model = model(states.enumerated().map { item($0.offset + 1, state: $0.element) })
+        XCTAssertEqual(model.stateSegments.map { "\($0.label) \($0.count)" }, ["New 2", "Active 3", "Testing 2", "Other 2"])
+        XCTAssertNotEqual(model.stateSegments[1].color, model.stateSegments[2].color)
+        for segment in model.stateSegments {
+            model.chooseState(segment.label)
+            XCTAssertEqual(model.chosenState, segment.label)
+            XCTAssertEqual(model.visible.count, segment.count, segment.label)
+            model.chooseState(segment.label)
+            XCTAssertEqual(model.visible.count, states.count)
+        }
+    }
+
+    func testEmptyTilesDrawNothing() {
+        let graphs = model([item(1)]).tileGraphs(WorkItemStats([item(1)]))
+        XCTAssertEqual(bars(graphs[.overdue]), [])
+        XCTAssertNil(graphs[.blocked])
+    }
+}

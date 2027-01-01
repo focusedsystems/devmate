@@ -1,4 +1,3 @@
-import Charts
 import DevMateCore
 import SwiftUI
 
@@ -29,22 +28,22 @@ struct ProjectsTileBar: View {
     @ObservedObject var model: ProjectsModel
     @Binding var showsWidgets: Bool
     @Environment(\.devMateGraphsButtonHidden) private var graphsButtonHidden
+    @Environment(\.devMateFontScale) private var scale
 
     var body: some View {
         let stats = model.tileStats
+        let graphs = model.tileGraphs(stats)
         let tiles = WorkItemTile.allCases.filter { $0 != .issues || stats.count(.issues) > 0 }
         HStack(spacing: 8) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(tiles) { tile in button(tile, count: stats.count(tile), fills: true) }
+                row(tiles, stats, graphs, shown: Set(tiles))
+                // Too narrow for one row of graphs: two rows keep them all.
+                VStack(spacing: 8) {
+                    row(Array(tiles.prefix(4)), stats, graphs, shown: Set(tiles))
+                    if tiles.count > 4 { row(Array(tiles.dropFirst(4)), stats, graphs, shown: Set(tiles)) }
                 }
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(tiles) { tile in button(tile, count: stats.count(tile), fills: false) }
-                    }
-                    .padding(.vertical, 2)
-                }
-                .scrollIndicators(.hidden)
+                ScrollView(.horizontal) { row(tiles, stats, graphs, shown: [.assignedToMe]).padding(.vertical, 2) }
+                    .scrollIndicators(.hidden)
             }
             if !graphsButtonHidden {
                 Button {
@@ -61,26 +60,21 @@ struct ProjectsTileBar: View {
         .padding(.vertical, 8)
     }
 
-    private func button(_ tile: WorkItemTile, count: Int, fills: Bool) -> some View {
-        let isOn = model.tile == tile
-        return Button {
-            model.tile = isOn ? nil : tile
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("\(count)").appFont(fixed: 20, weight: .semibold).monospacedDigit()
-                Text(tile.title).devFont(.caption).lineLimit(1)
+    private func row(_ tiles: [WorkItemTile], _ stats: WorkItemStats, _ graphs: [WorkItemTile: DevTileGraph],
+                     shown: Set<WorkItemTile>) -> some View {
+        DevTileRow {
+            ForEach(tiles) { tile in
+                let isOn = model.tile == tile
+                let hasGraph = shown.contains(tile)
+                DevMetricTile(tile.title, value: stats.count(tile), detail: tile == .assignedToMe ? model.currentPlanText() : nil,
+                              graph: hasGraph ? graphs[tile] ?? .none : .none, isOn: isOn,
+                              help: isOn ? "Show everything again" : "Show only \(tile.title.lowercased())") {
+                    model.tile = isOn ? nil : tile
+                }
+                .devTileShare(minimum: (tile == .assignedToMe ? 330 : hasGraph ? 166 : 136) * CGFloat(scale),
+                              weight: tile == .assignedToMe ? 2 : 1)
             }
-            .foregroundStyle(isOn ? Color.white : Color.primary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .frame(minWidth: 112, maxWidth: fills ? .infinity : nil, alignment: .leading)
-            .background(isOn ? Color.accentColor : Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(tile.title), \(count)")
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-        .help(isOn ? "Show everything again" : "Show only \(tile.title.lowercased())")
     }
 }
 
@@ -139,21 +133,19 @@ enum ProjectsWidgetLayout {
     }
 }
 
-/// By State as a donut with its legend, By Type and the rollup as labelled
+/// By project, By Type and the rollup as labelled
 /// bars, and the top lists, laid out across the whole width and reflowed as
 /// the window changes.
 struct ProjectsWidgetStrip: View {
     @ObservedObject var model: ProjectsModel
 
     var body: some View {
-        let states = model.stateCounts
         let kinds = model.kindCounts
         let projects = model.projectCounts
         let rollup = model.rollupCounts
         let lists = model.topLists(limit: ProjectsWidgetLayout.listRows)
-        if !(states.isEmpty && kinds.isEmpty && lists.isEmpty) {
+        if !(projects.isEmpty && kinds.isEmpty && lists.isEmpty) {
             WidgetRowLayout(spacing: ProjectsWidgetLayout.spacing, minUnitWidth: ProjectsWidgetLayout.minUnitWidth) {
-                if !states.isEmpty { widget("By \(model.vocabulary.state)") { stateDonut(states) } }
                 if !projects.isEmpty {
                     widget("By \(model.vocabulary.container)") {
                         bars(projects, chosen: model.chosenProject) { model.chosenProject = $0 }
@@ -188,36 +180,6 @@ struct ProjectsWidgetStrip: View {
         .accessibilityLabel(title)
     }
 
-    private func stateDonut(_ counts: [WorkItemStats.Count]) -> some View {
-        let shown = Array(counts.prefix(8))
-        return HStack(alignment: .center, spacing: 12) {
-            Chart(shown) { count in
-                SectorMark(angle: .value("Items", count.count), innerRadius: .ratio(0.6), angularInset: 1)
-                    .foregroundStyle(by: .value("State", count.label))
-            }
-            .chartForegroundStyleScale(domain: shown.map(\.label),
-                                       range: shown.indices.map { DevChartPalette.color(at: $0) })
-            .chartLegend(.hidden)
-            .frame(width: 96, height: 96)
-            VStack(alignment: .leading, spacing: 3) {
-                if let current = model.currentPlanText() {
-                    Text("Current: \(current)").devFont(.caption).lineLimit(1).foregroundStyle(.secondary)
-                }
-                ForEach(Array(shown.enumerated()), id: \.element.id) { index, count in
-                    HStack(spacing: 6) {
-                        Circle().fill(DevChartPalette.color(at: index)).frame(width: 8, height: 8)
-                        Text(count.label).devFont(.caption).lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text("\(count.count)").devFont(.caption).monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
-            .frame(maxWidth: 240, alignment: .leading)
-            Spacer(minLength: 0)
-        }
-    }
-
     /// Label, bar and count on one grid row each. A row is a button that
     /// narrows the list to what it counts, and clicking it again shows
     /// everything.
@@ -235,7 +197,7 @@ struct ProjectsWidgetStrip: View {
                     let isChosen = chosen == row.label
                     GridRow {
                         Text(row.label).devFont(.caption, weight: isChosen ? .semibold : nil).lineLimit(1).truncationMode(.tail)
-                            .frame(maxWidth: 160, alignment: .leading)
+                            .frame(maxWidth: 220, alignment: .leading)
                         GeometryReader { proxy in
                             RoundedRectangle(cornerRadius: 3)
                                 .fill(Color.accentColor.opacity(chosen != nil && !isChosen ? 0.35 : 1))
