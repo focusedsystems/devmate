@@ -7,12 +7,15 @@ public enum DevTileGraph {
         public var label: String
         public var count: Int
         public var color: Color
+        /// The count as it is shown, such as "59.2M".
+        public var text: String
         public var id: String { label }
 
-        public init(_ label: String, count: Int, color: Color) {
+        public init(_ label: String, count: Int, color: Color, text: String? = nil) {
             self.label = label
             self.count = count
             self.color = color
+            self.text = text ?? count.formatted()
         }
     }
 
@@ -24,13 +27,16 @@ public enum DevTileGraph {
         public var count: Int
         /// The bar for now, drawn stronger than the others.
         public var isCurrent: Bool
+        /// The count as it is shown, such as "59.2M".
+        public var text: String
         public var id: String { name }
 
-        public init(_ label: String, name: String, count: Int, isCurrent: Bool = true) {
+        public init(_ label: String, name: String, count: Int, isCurrent: Bool = true, text: String? = nil) {
             self.label = label
             self.name = name
             self.count = count
             self.isCurrent = isCurrent
+            self.text = text ?? count.formatted()
         }
     }
 
@@ -61,7 +67,8 @@ public enum DevTileGraph {
 /// It fills the width it is given.
 public struct DevMetricTile: View {
     private let title: String
-    private let value: Int
+    private let value: String
+    private let spokenValue: String
     private let detail: String?
     private let graph: DevTileGraph
     private let isOn: Bool
@@ -71,8 +78,17 @@ public struct DevMetricTile: View {
 
     public init(_ title: String, value: Int, detail: String? = nil, graph: DevTileGraph = .none, isOn: Bool = false,
                 help: String = "", action: @escaping () -> Void) {
+        self.init(title, value: value.formatted(), detail: detail, graph: graph, isOn: isOn, help: help, action: action)
+    }
+
+    /// A figure that is not a plain whole number, such as "59.2M", "16%" or a
+    /// dash. `spokenValue` is what VoiceOver reads in its place, such as the
+    /// number in full, or "unknown" for a dash.
+    public init(_ title: String, value: String, spokenValue: String? = nil, detail: String? = nil, graph: DevTileGraph = .none,
+                isOn: Bool = false, help: String = "", action: @escaping () -> Void) {
         self.title = title
         self.value = value
+        self.spokenValue = spokenValue ?? value
         self.detail = detail
         self.graph = graph
         self.isOn = isOn
@@ -91,7 +107,7 @@ public struct DevMetricTile: View {
             }
             .allowsHitTesting(false)
             HStack(alignment: .bottom, spacing: 10) {
-                Text(value.formatted()).appFont(fixed: 20, weight: .semibold).monospacedDigit().fixedSize()
+                Text(value).appFont(fixed: 20, weight: .semibold).monospacedDigit().fixedSize()
                     .allowsHitTesting(false)
                 Spacer(minLength: 0)
                 picture
@@ -110,7 +126,7 @@ public struct DevMetricTile: View {
             }
             .buttonStyle(.plain)
             .help(help)
-            .accessibilityLabel("\(title), \(value)")
+            .accessibilityLabel(spokenLabel)
             .accessibilityValue(spoken)
             .accessibilityAddTraits(isOn ? .isSelected : [])
         }
@@ -150,12 +166,14 @@ public struct DevMetricTile: View {
         }
     }
 
-    private var spoken: String {
+    var spokenLabel: String { "\(title), \(spokenValue)" }
+
+    var spoken: String {
         switch graph {
         case .none, .links: ""
-        case .segments(let segments, _, _): segments.map { "\($0.label) \($0.count)" }.joined(separator: ", ")
+        case .segments(let segments, _, _): segments.map { "\($0.label) \($0.text)" }.joined(separator: ", ")
         case .share(let part, let whole): "\(part.formatted(.percent.precision(.fractionLength(0)))) of \(whole)"
-        case .bars(let bars): bars.map { "\($0.name) \($0.count)" }.joined(separator: ", ")
+        case .bars(let bars): bars.map { "\($0.name) \($0.text)" }.joined(separator: ", ")
         }
     }
 }
@@ -181,7 +199,7 @@ private struct BarGraph: View {
                 .frame(width: width * CGFloat(scale))
                 .contentShape(Rectangle())
                 .onTapGesture(perform: action)
-                .help("\(bar.name): \(bar.count)")
+                .help("\(bar.name): \(bar.text)")
             }
         }
         .accessibilityHidden(true)
@@ -217,7 +235,7 @@ private struct SegmentGraph: View {
                         HStack(spacing: 4) {
                             Circle().fill(segment.color).frame(width: 7, height: 7)
                             Text(segment.label).fontWeight(chosen == segment.label ? .semibold : nil)
-                            Text(segment.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+                            Text(segment.text).monospacedDigit().foregroundStyle(.secondary)
                         }
                         .fixedSize()
                     }
@@ -233,8 +251,8 @@ private struct SegmentGraph: View {
         Button { choose(segment.label) } label: { content().contentShape(Rectangle()) }
             .buttonStyle(.plain)
             .opacity(chosen != nil && chosen != segment.label ? 0.4 : 1)
-            .help(chosen == segment.label ? "Show everything again" : "\(segment.label): \(segment.count). Show only these")
-            .accessibilityLabel("\(segment.label), \(segment.count)")
+            .help(chosen == segment.label ? "Show everything again" : "\(segment.label): \(segment.text). Show only these")
+            .accessibilityLabel("\(segment.label), \(segment.text)")
             .accessibilityAddTraits(chosen == segment.label ? .isSelected : [])
     }
 }
