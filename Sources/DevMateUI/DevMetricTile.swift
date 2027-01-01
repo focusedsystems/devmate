@@ -64,7 +64,8 @@ public enum DevTileGraph {
 
 /// A figure with its name and a small graph of what is in it. Clicking the
 /// tile does its action; parts of the graph that can be chosen do their own.
-/// It fills the width it is given.
+/// It fills the width it is given, and draws in the tint around it, which is
+/// the accent colour unless a view sets another.
 public struct DevMetricTile: View {
     private let title: String
     private let value: String
@@ -99,13 +100,15 @@ public struct DevMetricTile: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
-                Text(title).devFont(.caption).lineLimit(1)
+                Text(title).devFont(.caption).lineLimit(1).allowsHitTesting(false)
                 if let detail {
                     Spacer(minLength: 0)
+                    // Takes the pointer for its tooltip, so it has to pass the
+                    // click on.
                     Text(detail).devFont(.caption).lineLimit(1).foregroundStyle(Color.secondary)
+                        .contentShape(Rectangle()).onTapGesture(perform: action).help(Text(verbatim: detail))
                 }
             }
-            .allowsHitTesting(false)
             HStack(alignment: .bottom, spacing: 10) {
                 Text(value).appFont(fixed: 20, weight: .semibold).monospacedDigit().fixedSize()
                     .allowsHitTesting(false)
@@ -121,8 +124,8 @@ public struct DevMetricTile: View {
             Button(action: action) {
                 // A tint and an outline rather than a solid fill, so the
                 // graph keeps its colours while its tile is on.
-                RoundedRectangle(cornerRadius: 8).fill(isOn ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.07))
-                    .overlay { if isOn { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2) } }
+                RoundedRectangle(cornerRadius: 8).fill(isOn ? AnyShapeStyle(.tint.opacity(0.14)) : AnyShapeStyle(Color.primary.opacity(0.07)))
+                    .overlay { if isOn { RoundedRectangle(cornerRadius: 8).strokeBorder(.tint, lineWidth: 2) } }
             }
             .buttonStyle(.plain)
             .help(help)
@@ -139,10 +142,10 @@ public struct DevMetricTile: View {
         case .segments(let segments, let chosen, let choose): SegmentGraph(segments: segments, chosen: chosen, choose: choose)
         case .share(let part, let whole):
             VStack(alignment: .trailing, spacing: 3) {
-                Capsule().fill(Color.accentColor.opacity(0.22)).frame(height: 7)
+                Capsule().fill(.tint.opacity(0.22)).frame(height: 7)
                     .overlay(alignment: .leading) {
                         GeometryReader { proxy in
-                            Capsule().fill(Color.accentColor).frame(width: part > 0 ? max(7, proxy.size.width * min(part, 1)) : 0)
+                            Capsule().fill(.tint).frame(width: part > 0 ? max(7, proxy.size.width * min(part, 1)) : 0)
                         }
                     }
                 Text("\(part.formatted(.percent.precision(.fractionLength(0)))) of \(whole)").devFont(.caption).lineLimit(1)
@@ -156,7 +159,7 @@ public struct DevMetricTile: View {
         case .links(let links, let more):
             HStack(spacing: 6) {
                 ForEach(links) { link in
-                    Button(link.label, action: link.open).buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                    Button(link.label, action: link.open).buttonStyle(.plain).foregroundStyle(.tint)
                         .help(link.help).accessibilityLabel("Open \(link.help)")
                 }
                 if more > 0 { Text("+\(more)").foregroundStyle(Color.secondary).fixedSize() }
@@ -179,7 +182,7 @@ public struct DevMetricTile: View {
 }
 
 /// Upright bars from a shared baseline, each with a letter or two under it.
-private struct BarGraph: View {
+struct BarGraph: View {
     let bars: [DevTileGraph.Bar]
     let action: () -> Void
     @Environment(\.devMateFontScale) private var scale
@@ -187,14 +190,15 @@ private struct BarGraph: View {
     var body: some View {
         let top = max(1, bars.map(\.count).max() ?? 1)
         let width: CGFloat = bars.count > 4 ? 10 : 26
+        let step = Self.labelStep(bars.map(\.label), pitch: width + 2)
         HStack(alignment: .bottom, spacing: 2) {
-            ForEach(bars) { bar in
+            ForEach(Array(bars.enumerated()), id: \.element.id) { index, bar in
                 VStack(spacing: 1) {
                     Spacer(minLength: 0)
                     UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2)
-                        .fill(bar.count == 0 ? Color.secondary.opacity(0.35) : Color.accentColor.opacity(bar.isCurrent ? 1 : 0.6))
+                        .fill(bar.count == 0 ? AnyShapeStyle(Color.secondary.opacity(0.35)) : AnyShapeStyle(.tint.opacity(bar.isCurrent ? 1 : 0.6)))
                         .frame(height: bar.count == 0 ? 1 : max(2, 21 * CGFloat(scale) * CGFloat(bar.count) / CGFloat(top)))
-                    Text(bar.label).appFont(fixed: 9).foregroundStyle(Color.secondary).fixedSize()
+                    Text((bars.count - 1 - index).isMultiple(of: step) ? bar.label : " ").appFont(fixed: 9).foregroundStyle(Color.secondary).fixedSize()
                 }
                 .frame(width: width * CGFloat(scale))
                 .contentShape(Rectangle())
@@ -204,31 +208,36 @@ private struct BarGraph: View {
         }
         .accessibilityHidden(true)
     }
+
+    /// Labels every bar, or every second or third counting back from the last
+    /// when the labels are too wide to sit side by side. Both widths are at
+    /// the standard text size, and grow together.
+    static func labelStep(_ labels: [String], pitch: CGFloat) -> Int {
+        let widest = CGFloat(labels.map(\.count).max() ?? 0) * 5.6 + 3
+        return max(1, Int((widest / pitch).rounded(.up)))
+    }
 }
 
 /// One bar of parts with a gap between each, and a legend that says how many
 /// are in each part. Both can be clicked.
-private struct SegmentGraph: View {
+struct SegmentGraph: View {
     let segments: [DevTileGraph.Segment]
     let chosen: String?
     let choose: @MainActor (String) -> Void
 
     var body: some View {
-        let total = max(1, segments.map(\.count).reduce(0, +))
         VStack(alignment: .leading, spacing: 4) {
             GeometryReader { proxy in
-                let room = proxy.size.width - CGFloat(max(0, segments.count - 1)) * 2
+                let widths = Self.widths(segments.map(\.count), in: proxy.size.width)
                 HStack(spacing: 2) {
-                    ForEach(segments) { segment in
-                        part(segment) {
-                            Rectangle().fill(segment.color)
-                                .frame(width: max(3, room * CGFloat(segment.count) / CGFloat(total)))
-                        }
+                    ForEach(Array(zip(segments, widths)), id: \.0.id) { segment, width in
+                        part(segment) { Rectangle().fill(segment.color).frame(width: width) }
                     }
                 }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: 3))
             }
             .frame(height: 9)
-            .clipShape(RoundedRectangle(cornerRadius: 3))
             HStack(spacing: 10) {
                 ForEach(segments) { segment in
                     part(segment) {
@@ -247,6 +256,25 @@ private struct SegmentGraph: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// Each part's width, with 2 points between parts. A part too small to see
+    /// gets a little more than its share, which the others give up, so
+    /// together they fill the bar and no more.
+    static func widths(_ counts: [Int], in width: CGFloat, least: CGFloat = 4) -> [CGFloat] {
+        let room = max(0, width - CGFloat(max(0, counts.count - 1)) * 2)
+        guard room > least * CGFloat(counts.count) else { return counts.map { _ in room / CGFloat(max(1, counts.count)) } }
+        var small = Set<Int>()
+        while true {
+            let rest = counts.indices.filter { !small.contains($0) }
+            let total = CGFloat(max(1, rest.map { counts[$0] }.reduce(0, +)))
+            let left = room - least * CGFloat(small.count)
+            let found = rest.filter { left * CGFloat(counts[$0]) / total < least }
+            if found.isEmpty || found.count == rest.count {
+                return counts.indices.map { small.contains($0) ? least : left * CGFloat(counts[$0]) / total }
+            }
+            small.formUnion(found)
+        }
+    }
+
     private func part<Content: View>(_ segment: DevTileGraph.Segment, @ViewBuilder content: () -> Content) -> some View {
         Button { choose(segment.label) } label: { content().contentShape(Rectangle()) }
             .buttonStyle(.plain)
@@ -258,26 +286,33 @@ private struct SegmentGraph: View {
 }
 
 /// Tiles in one row that share its width by weight, none narrower than it
-/// asks. The row asks for the sum of those, so a wider form can give way to a
+/// asks, or than its text and graph need when it does not say. The row asks for the sum of those, so a wider form can give way to a
 /// plainer one with `ViewThatFits`.
 public struct DevTileRow: Layout {
     public struct Share: LayoutValueKey, Sendable {
-        public static let defaultValue = Share(minimum: 112, weight: 1)
-        public var minimum: CGFloat
+        public static let defaultValue = Share(minimum: nil, weight: 1)
+        /// Nil for the width the tile's own text and graph need.
+        public var minimum: CGFloat?
         public var weight: CGFloat
     }
 
     public var spacing: CGFloat
+    /// The most a tile is given for its own text, so one long name cannot take
+    /// the row.
+    static let mostForContent: CGFloat = 340
 
     public init(spacing: CGFloat = 8) { self.spacing = spacing }
 
     private func widths(_ subviews: Subviews, in width: CGFloat?) -> [CGFloat] {
         let shares = subviews.map { $0[Share.self] }
         let gaps = spacing * CGFloat(max(0, shares.count - 1))
-        let least = shares.map(\.minimum).reduce(0, +)
+        let minimums = zip(subviews, shares).map { subview, share in
+            share.minimum ?? min(Self.mostForContent, subview.sizeThatFits(.unspecified).width.rounded(.up))
+        }
+        let least = minimums.reduce(0, +)
         let extra = max(0, (width ?? 0) - gaps - least)
         let weight = max(1, shares.map(\.weight).reduce(0, +))
-        return shares.map { $0.minimum + extra * $0.weight / weight }
+        return zip(minimums, shares).map { $0 + extra * $1.weight / weight }
     }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -297,8 +332,8 @@ public struct DevTileRow: Layout {
 
 extension View {
     /// The least width a tile takes in a `DevTileRow`, and its share of what
-    /// is left over.
-    public func devTileShare(minimum: CGFloat, weight: CGFloat = 1) -> some View {
+    /// is left over. Without a minimum the tile takes what its content needs.
+    public func devTileShare(minimum: CGFloat? = nil, weight: CGFloat = 1) -> some View {
         layoutValue(key: DevTileRow.Share.self, value: DevTileRow.Share(minimum: minimum, weight: weight))
     }
 }

@@ -194,6 +194,23 @@ struct OrchardProvider: ProjectsProvider {
 
 MainActor.assumeIsolated {
     let focus = "orchard#111"
+    for dark in [false, true] {
+        let hours = (6..<18).map { hour in DevTileGraph.Bar("\(hour)", name: "\(hour):00", count: (hour * 7) % 11, isCurrent: hour == 17) }
+        let view = VStack(spacing: 8) {
+            DevTileRow {
+                DevMetricTile("Used", value: "59.2M", spokenValue: "59,200,000", graph: .bars(hours), isOn: true) {}
+                DevMetricTile("Share", value: "16", graph: .share(0.16, of: "the week")) {}
+                DevMetricTile("Most", value: "41%", detail: "an-example-with-quite-a-long-name") {}.devTileShare(minimum: 150)
+                DevMetricTile("Kinds", value: 1_204, graph: .segments([.init("Large", count: 980, color: .pink), .init("Medium", count: 215, color: .orange),
+                                                                       .init("Small", count: 9, color: .teal)], chosen: nil) { _ in }) {}
+                DevMetricTile("Blocked", value: "–", spokenValue: "unknown", graph: .links([.init("Measure a start", help: "Measure a start") {}], more: 2)) {}
+            }
+        }
+        .tint(.pink).padding(12).frame(maxHeight: .infinity, alignment: .top).background(Color(nsColor: .windowBackgroundColor))
+        if let png = render(view, size: NSSize(width: 1200, height: 100), dark: dark, settle: {}) {
+            try? png.write(to: outputDirectory.appendingPathComponent("tile-forms-\(dark ? "dark" : "light").png"))
+        }
+    }
     draw("tiles", 2000, 700) { $0.mode = .mine }
     draw("tiles-chosen", 1500, 800) { $0.mode = .mine; $0.query.stateNames = ["Active"] }
     draw("tiles-on", 1500, 800) { $0.mode = .mine; $0.tile = .assignedToMe }
