@@ -310,10 +310,17 @@ public struct GitHubCLI: Sendable {
 
     static let issueFields = "number,title,state,stateReason,author,labels,assignees,milestone,createdAt,updatedAt,closedAt,url"
 
-    /// `state` is open, closed or all.
-    public func issues(repo: String, state: String = "all", limit: Int = 300) throws -> [GitHubIssue] {
+    /// `gh` reads page after page until its limit, so a limit no list reaches
+    /// reads them all.
+    static let everything = 1_000_000
+    /// Long enough to page through thousands of items.
+    static let longRead: TimeInterval = 300
+
+    /// `state` is open, closed or all. Every issue, unless `limit` is given.
+    public func issues(repo: String, state: String = "all", limit: Int? = nil) throws -> [GitHubIssue] {
         var rows = try decode([GitHubIssue].self, ["issue", "list", "-R", slug(repo), "--state", state,
-                                                   "--limit", "\(limit)", "--json", Self.issueFields])
+                                                   "--limit", "\(limit ?? Self.everything)", "--json", Self.issueFields],
+                              timeout: limit == nil ? Self.longRead : 40)
         for index in rows.indices { rows[index].repo = repo }
         return rows
     }
@@ -422,7 +429,7 @@ public struct GitHubCLI: Sendable {
     public func board(for project: GitHubProject) throws -> ProjectBoard {
         let fields = try run(["project", "field-list", "\(project.number)", "--owner", owner, "--format", "json"])
         let items = try run(["project", "item-list", "\(project.number)", "--owner", owner, "--format", "json",
-                             "--limit", "500"])
+                             "--limit", "\(Self.everything)"], timeout: Self.longRead)
         return ProjectBoard(project: project, status: GitHubJSON.statusField(from: Data(fields.utf8)),
                             items: GitHubJSON.projectItems(from: Data(items.utf8)))
     }

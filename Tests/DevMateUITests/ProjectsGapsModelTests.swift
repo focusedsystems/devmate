@@ -76,29 +76,30 @@ final class ProjectsGapsModelTests: XCTestCase {
         XCTAssertEqual(model.visible.count, 4)
     }
 
-    func testAnOrgWideListHonoursTheLimitAndClosedItems() async {
+    func testAnOrgWideListReadsEveryItemPastTheFirstOnes() async {
         let provider = FakeProvider()
         provider.extraFeatures = [.orgWideList]
         provider.everything = (1...5).map { item("alpha", $0) } + [item("beta", 6, state: "Done", open: false)]
         let model = makeModel(provider) { $0.orgWideList = true; $0.listLimit = 3 }
         model.load(force: true)
         await until { model.loadedAt != nil }
-        XCTAssertEqual(model.items.count, 3)
-        XCTAssertTrue(model.listTruncated)
-        XCTAssertEqual(provider.options.last, WorkListOptions(limit: 3, includeClosed: false))
+        XCTAssertEqual(model.items.count, 5)
+        XCTAssertFalse(model.listTruncated)
+        XCTAssertNil(model.listProgress)
+        XCTAssertEqual(provider.options, [WorkListOptions(limit: 3), WorkListOptions()])
         model.query.includeClosed = true
-        await until { provider.options.last?.includeClosed == true }
-        XCTAssertEqual(provider.options.last, WorkListOptions(limit: 3, includeClosed: true))
+        await until { model.items.count == 6 }
+        XCTAssertEqual(provider.options.last, WorkListOptions(includeClosed: true))
     }
 
-    func testAListLimitReadsEachContainerWithOptions() async {
+    func testEachContainerIsReadInFull() async {
         let provider = FakeProvider()
         provider.rows = (1...4).map { item("alpha", $0) } + [item("beta", 1)]
         let model = makeModel(provider) { $0.listLimit = 2 }
         model.load(force: true)
         await until { model.loadedAt != nil }
-        XCTAssertEqual(model.items.filter { $0.container == "alpha" }.count, 2)
-        XCTAssertTrue(model.listTruncated)
+        XCTAssertEqual(model.items.filter { $0.container == "alpha" }.count, 4)
+        XCTAssertFalse(model.listTruncated)
     }
 
     func testSearchLookupAndRecentlyChanged() async {

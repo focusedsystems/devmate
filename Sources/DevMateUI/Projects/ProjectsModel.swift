@@ -19,7 +19,8 @@ public struct ProjectsConfiguration: Sendable {
     public var rollupType: String?
     /// The board to open when none was chosen: its id or its title.
     public var preferredBoard: String?
-    /// How many items a list read takes. Nil leaves it to the provider.
+    /// How many items a list shows first. The rest follow, however many there
+    /// are. Nil leaves it to the provider.
     public var listLimit: Int?
     /// Reads every container in one request, when the provider can.
     public var orgWideList = false
@@ -144,7 +145,14 @@ public final class ProjectsModel: ObservableObject {
     @Published public internal(set) var assigned: [WorkItem] = [] { didSet { cachedGraph = nil } }
     @Published public internal(set) var assignedLoaded = false
     /// True when a list read stopped at its limit.
+    /// The host would not give the whole list.
     @Published public internal(set) var listTruncated = false
+    /// How far the list has been read, while it is.
+    @Published public private(set) var listProgress: WorkLoadProgress?
+    /// The same for the items assigned to the signed-in person.
+    @Published public private(set) var assignedProgress: WorkLoadProgress?
+    @Published private(set) var assignedTruncated = false
+    @Published private(set) var assignedErrors: [String] = []
     @Published public internal(set) var relations: [WorkRelation] = []
     @Published public internal(set) var attachments: [WorkAttachment] = []
     /// Each item's fields, by item id, as the provider describes them.
@@ -182,8 +190,7 @@ public final class ProjectsModel: ObservableObject {
             var stored = query
             stored.search = ""
             if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: key("query")) }
-            // Closed items come with a read only when the list is limited
-            // or read in one request, which is when it matters.
+            // The read asks for closed items only when the view shows them.
             if (oldValue.state == .open) != (query.state == .open), readsClosedOnDemand { load(force: true) }
         }
     }
@@ -345,6 +352,14 @@ public final class ProjectsModel: ObservableObject {
     var queryGeneration = 0
     /// Items changed while a list read was out, whose answer would be older.
     private var changedDuringLoad: Set<String> = []
+    private var changedDuringAssigned: Set<String> = []
+    private var loadTask: Task<Void, Never>?
+    private var loadingOptions: WorkListOptions?
+    private var assignedTask: Task<Void, Never>?
+    private var assignedGeneration = 0
+    private var isLoadingAssigned = false
+    /// The least time between two updates of a list still being read.
+    static let publishInterval: TimeInterval = 0.4
 
     public init(provider: any ProjectsProvider, configuration: ProjectsConfiguration,
                 defaults: UserDefaults = .standard) {
@@ -400,7 +415,7 @@ public final class ProjectsModel: ObservableObject {
         if mode != .board, mode != .map { lastListMode = mode }
     }
 
-    static let cacheKey = "projects.items"
+    nonisolated static let cacheKey = "projects.items"
 
     func key(_ name: String) -> String { configuration.defaultsPrefix + name }
 
@@ -451,8 +466,7 @@ public final class ProjectsModel: ObservableObject {
         return known + extra
     }
 
-    /// Whether reading closed items needs a new read, because the list is
-    /// limited or read all at once.
+    /// Whether showing closed items needs a new read.
     var readsClosedOnDemand: Bool { configuration.listLimit != nil || usesOrgWideList }
 
     var usesOrgWideList: Bool { configuration.orgWideList && features.contains(.orgWideList) }
@@ -537,148 +551,106 @@ public final class ProjectsModel: ObservableObject {
         if mode == .queries { loadQueriesIfStale() }
     }
 
+    /// Reads the list page by page: the first shows at once and the rest join
+    /// it. A read that no longer asks for what the view needs is stopped.
     public func load(force: Bool = false) {
         let isStale = loadedAt.map { Date().timeIntervalSince($0) > Self.freshness } ?? true
-        guard !isLoading, force || isStale else { return }
+        let options = WorkListOptions(limit: configuration.listLimit, includeClosed: query.state != .open)
+        guard isLoading ? (force && loadingOptions != options) : (force || isStale) else { return }
+        loadTask?.cancel()
         isLoading = true
+        loadingOptions = options
+        listProgress = nil
         loadGeneration += 1
         changedDuringLoad = []
         let generation = loadGeneration
         let provider = provider
         let containers = configuration.containers
-        let options = WorkListOptions(limit: configuration.listLimit, includeClosed: query.state != .open)
-        let orgWide = usesOrgWideList
-        let limited = configuration.listLimit != nil || options.includeClosed
-        Task {
-            let rows: [WorkItem], errors: [String], failed: Set<String>
-            if orgWide {
-                do {
-                    let result = try await provider.allItems(options: options)
-                    (rows, errors, failed) = (result.items, [], [])
-                    listTruncated = result.truncated
-                } catch {
-                    (rows, errors, failed) = ([], [error.localizedDescription], Set(containers))
-                }
-            } else if limited {
-                let read = await Self.gather(containers, provider: provider, options: options)
-                (rows, errors, failed) = (read.rows, read.errors, read.failed)
-                listTruncated = read.truncated
-            } else {
-                (rows, errors, failed) = await Self.gather(containers, provider: provider)
-                listTruncated = false
+        let scopes = usesOrgWideList ? [WorkListScope.everything] : containers.map(WorkListScope.container)
+        loadTask = Task {
+            var read = WorkListReading(scopes)
+            var publishedAt: Date?
+            for await event in WorkListReading.events(scopes, options: options, provider: provider, atOnce: Self.readLimit) {
+                guard generation == loadGeneration else { return }
+                read.take(event)
+                // Each publish draws the lists again, so pages that arrive
+                // together are shown together.
+                guard publishedAt.map({ Date().timeIntervalSince($0) > Self.publishInterval }) ?? !read.isEmpty else { continue }
+                publishedAt = Date()
+                listProgress = read.progress
+                let shown = read.joined(to: items, keeping: changedDuringLoad)
+                if items != shown { items = shown }
             }
-            guard generation == loadGeneration else { return }
-            var merged = rows.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-            // What changed while this read was out is newer than its answer.
-            for id in changedDuringLoad {
-                guard let current = items.first(where: { $0.id == id }) else { continue }
-                if let index = merged.firstIndex(where: { $0.id == id }) { merged[index] = current } else { merged.insert(current, at: 0) }
-            }
-            // A container that failed keeps the items already showing.
-            if !failed.isEmpty {
-                let read = Set(merged.map(\.id))
-                merged += items.filter { failed.contains($0.container) && !read.contains($0.id) }
-            }
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            let merged = read.finished(replacing: items, keeping: changedDuringLoad)
             if items != merged { items = merged }
             loadedAt = Date()
+            let errors = read.errors
             if loadErrors != errors { loadErrors = errors }
+            if listTruncated != read.truncated { listTruncated = read.truncated }
+            listProgress = nil
             isLoading = false
             changedDuringLoad = []
-            configuration.cache?.save(merged, key: Self.cacheKey)
+            if let cache = configuration.cache {
+                Task.detached(priority: .utility) { cache.save(merged, key: Self.cacheKey) }
+            }
             if detail == nil { loadDetail() }
             refreshConnections()
         }
         loadPerson()
         loadBoards()
-        loadAssigned()
+        readAssigned()
     }
 
     /// Reads what is assigned to the signed-in person, for providers that
     /// can list it across containers.
     public func loadAssigned() {
+        guard !isLoadingAssigned else { return }
+        readAssigned()
+    }
+
+    private func readAssigned() {
         guard features.contains(.assignedItems) else { return }
+        assignedTask?.cancel()
+        isLoadingAssigned = true
+        assignedGeneration += 1
+        changedDuringAssigned = []
+        let generation = assignedGeneration
         let provider = provider
-        Task {
-            if let found = try? await provider.assignedItems() {
-                let ordered = found.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-                if assigned != ordered { assigned = ordered }
+        let options = WorkListOptions()
+        assignedTask = Task {
+            var read = WorkListReading([.assigned])
+            var publishedAt: Date?
+            for await event in WorkListReading.events([.assigned], options: options, provider: provider, atOnce: 1) {
+                guard generation == assignedGeneration else { return }
+                read.take(event)
+                guard publishedAt.map({ Date().timeIntervalSince($0) > Self.publishInterval }) ?? !read.isEmpty else { continue }
+                publishedAt = Date()
+                assignedProgress = read.progress
+                let shown = read.joined(to: assigned, keeping: changedDuringAssigned)
+                if assigned != shown { assigned = shown }
                 assignedLoaded = true
             }
+            guard generation == assignedGeneration, !Task.isCancelled else { return }
+            let errors = read.errors
+            if assignedErrors != errors { assignedErrors = errors }
+            if errors.isEmpty {
+                let merged = read.finished(replacing: assigned, keeping: changedDuringAssigned)
+                if assigned != merged { assigned = merged }
+                assignedLoaded = true
+            }
+            if assignedTruncated != read.truncated { assignedTruncated = read.truncated }
+            assignedProgress = nil
+            isLoadingAssigned = false
+            changedDuringAssigned = []
         }
     }
 
-    /// Reads every container, a few at a time. One that fails is named in
-    /// the errors and the rest still show.
-    nonisolated static func gather(_ containers: [String], provider: any ProjectsProvider) async
-        -> (rows: [WorkItem], errors: [String], failed: Set<String>) {
-        await withTaskGroup(of: (String, Result<[WorkItem], Error>).self) { group in
-            var rows: [WorkItem] = []
-            var errors: [String] = []
-            var failed: Set<String> = []
-            var pending = containers.makeIterator()
-            func addNext() {
-                guard let container = pending.next() else { return }
-                group.addTask { await read(container, from: provider) }
-            }
-            for _ in 0..<readLimit { addNext() }
-            while let (container, result) = await group.next() {
-                switch result {
-                case .success(let found):
-                    rows += found
-                case .failure(let error):
-                    errors.append("\(container): \(error.localizedDescription)")
-                    failed.insert(container)
-                }
-                addNext()
-            }
-            return (rows, errors.sorted(), failed)
-        }
-    }
-
-    /// Every container with a limit and closed items when asked, a few at a
-    /// time. `truncated` is true when any container had more.
-    nonisolated static func gather(_ containers: [String], provider: any ProjectsProvider, options: WorkListOptions) async
-        -> (rows: [WorkItem], errors: [String], failed: Set<String>, truncated: Bool) {
-        await withTaskGroup(of: (String, Result<WorkListResult, Error>).self) { group in
-            var rows: [WorkItem] = []
-            var errors: [String] = []
-            var failed: Set<String> = []
-            var truncated = false
-            var pending = containers.makeIterator()
-            func addNext() {
-                guard let container = pending.next() else { return }
-                group.addTask { await read(container, from: provider, options: options) }
-            }
-            for _ in 0..<readLimit { addNext() }
-            while let (container, result) = await group.next() {
-                switch result {
-                case .success(let found):
-                    rows += found.items
-                    truncated = truncated || found.truncated
-                case .failure(let error):
-                    errors.append("\(container): \(error.localizedDescription)")
-                    failed.insert(container)
-                }
-                addNext()
-            }
-            return (rows, errors.sorted(), failed, truncated)
-        }
-    }
-
-    nonisolated static func read(_ container: String, from provider: any ProjectsProvider, options: WorkListOptions) async
-        -> (String, Result<WorkListResult, Error>) {
-        do { return (container, .success(try await provider.items(in: container, options: options))) }
-        catch { return (container, .failure(error)) }
-    }
-
-    /// One container's items, or why they could not be read. The catch lives
-    /// here, not inline in the child task's closure: optimized builds of that
-    /// inline form let a child finish after its group was gone, which aborts
-    /// the app.
-    nonisolated static func read(_ container: String, from provider: any ProjectsProvider) async
-        -> (String, Result<[WorkItem], Error>) {
-        do { return (container, .success(try await provider.items(in: container))) }
-        catch { return (container, .failure(error)) }
+    /// Notes an item changed here, so a read already out does not put its
+    /// older answer back.
+    private func markChanged(_ id: WorkItem.ID) {
+        if isLoading { changedDuringLoad.insert(id) }
+        if isLoadingAssigned { changedDuringAssigned.insert(id) }
     }
 
     private func loadPerson() {
@@ -800,7 +772,7 @@ public final class ProjectsModel: ObservableObject {
     private func replaceInList(_ value: WorkItem) {
         guard let index = items.firstIndex(where: { $0.id == value.id }) else { return }
         items[index] = value.summary
-        if isLoading { changedDuringLoad.insert(value.id) }
+        markChanged(value.id)
     }
 
     // MARK: Changing items
@@ -835,7 +807,7 @@ public final class ProjectsModel: ObservableObject {
     func store(_ value: WorkItem) {
         guard let index = items.firstIndex(where: { $0.id == value.id }) else { return }
         items[index] = value.summary
-        if isLoading { changedDuringLoad.insert(value.id) }
+        markChanged(value.id)
     }
 
     public func toggleTag(_ name: String, on item: WorkItem) {
@@ -914,7 +886,7 @@ public final class ProjectsModel: ObservableObject {
             let summary = created.summary
             items.removeAll { $0.id == summary.id }
             items.insert(summary, at: 0)
-            if isLoading { changedDuringLoad.insert(summary.id) }
+            markChanged(summary.id)
             if !query.matches(summary) { query = IssueQuery(state: summary.isOpen ? .open : .all) }
             if mode == .mine, !isMine(summary) { mode = .recent }
             if mode == .queries { mode = .recent }
@@ -1056,7 +1028,7 @@ public final class ProjectsModel: ObservableObject {
                     store(optimistic)
                 }
                 pendingItems[itemID] = nil
-                if isLoading { changedDuringLoad.insert(itemID) }
+                markChanged(itemID)
             } catch {
                 pendingItems[itemID] = nil
                 moveFailure = BoardMoveFailure(cardID: itemID, title: item.title, destination: destination,

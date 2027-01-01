@@ -306,8 +306,10 @@ struct ProjectsLoadFooter: View {
     let loadedAt: Date?
     let errors: [String]
     let count: String
-    /// Says the list stopped at its limit, such as "first 200".
+    /// Says the host would not give the whole list.
     var truncation: String?
+    /// How far the list has been read, while it is.
+    var progress: WorkLoadProgress?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -328,7 +330,8 @@ struct ProjectsLoadFooter: View {
     private var text: String {
         var parts = [count]
         if let truncation { parts.append(truncation) }
-        if let loadedAt { parts.append("updated \(loadedAt.formatted(date: .omitted, time: .shortened))") }
+        if let progress { parts.append(progress.text) }
+        else if let loadedAt { parts.append("updated \(loadedAt.formatted(date: .omitted, time: .shortened))") }
         else if isLoading { parts.append("reading…") }
         if !errors.isEmpty { parts.append("\(errors.count) not read") }
         return parts.joined(separator: " · ")

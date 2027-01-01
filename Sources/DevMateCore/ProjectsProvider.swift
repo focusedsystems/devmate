@@ -148,6 +148,9 @@ public protocol ProjectsProvider: Sendable {
     func items(in container: String, options: WorkListOptions) async throws -> WorkListResult
     /// Every container's items in one read.
     func allItems(options: WorkListOptions) async throws -> WorkListResult
+    /// A list in pages, the first as soon as it can be shown and then every
+    /// other item, however many there are.
+    func pages(of scope: WorkListScope, options: WorkListOptions) -> WorkListPages
     /// The fields the item has and how to edit them.
     func fieldSchema(for item: WorkItem) async throws -> [WorkFieldDescriptor]
     func relations(for item: WorkItem) async throws -> [WorkRelation]

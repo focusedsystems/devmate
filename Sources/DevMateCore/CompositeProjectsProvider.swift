@@ -296,6 +296,72 @@ public struct CompositeProjectsProvider: ProjectsProvider {
         return WorkListResult(items: found, truncated: truncated)
     }
 
+    /// One host's pages for a container; for the wider lists every host's,
+    /// read together. When one fails the others are still read, and the
+    /// failure is thrown at the end.
+    public func pages(of scope: WorkListScope, options: WorkListOptions) -> WorkListPages {
+        let composite = self
+        let feature: ProjectFeatures
+        switch scope {
+        case .container(let container):
+            return .pages { continuation in
+                guard let index = composite.hostIndex(for: container) else { throw Self.unowned(container) }
+                for try await var page in composite.hosts[index].provider.pages(of: scope, options: options) {
+                    page.items = composite.remember(page.items, host: index)
+                    continuation.yield(page)
+                }
+            }
+        case .everything: feature = .orgWideList
+        case .assigned: feature = .assignedItems
+        }
+        let chosen = hosts.indices.filter { hosts[$0].provider.features.contains(feature) }
+        let totals = PageTotals(chosen)
+        return .pages { continuation in
+            let failure = await withTaskGroup(of: Error?.self) { group in
+                for index in chosen {
+                    group.addTask {
+                        await composite.forward(index, scope: scope, options: options, totals: totals, to: continuation)
+                    }
+                }
+                var first: Error?
+                for await error in group { first = first ?? error }
+                return first
+            }
+            if let failure { throw failure }
+        }
+    }
+
+    private func forward(_ index: Int, scope: WorkListScope, options: WorkListOptions, totals: PageTotals,
+                         to continuation: WorkListPages.Continuation) async -> Error? {
+        do {
+            for try await var page in hosts[index].provider.pages(of: scope, options: options) {
+                page.items = remember(page.items, host: index)
+                page.total = totals.set(page.total, for: index)
+                continuation.yield(page)
+            }
+            return nil
+        } catch {
+            _ = totals.set(0, for: index)
+            return error
+        }
+    }
+
+    /// Adds up each host's total, once every one is known.
+    private final class PageTotals: @unchecked Sendable {
+        private let lock = NSLock()
+        private var known: [Int: Int?]
+
+        init(_ hosts: [Int]) { known = Dictionary(uniqueKeysWithValues: hosts.map { ($0, nil) }) }
+
+        func set(_ total: Int?, for host: Int) -> Int? {
+            lock.withLock {
+                known[host] = .some(total)
+                let values = known.values.compactMap { $0 }
+                return values.count == known.count ? values.reduce(0, +) : nil
+            }
+        }
+    }
+
     public func fieldSchema(for item: WorkItem) async throws -> [WorkFieldDescriptor] {
         try await host(of: item).fieldSchema(for: item)
     }

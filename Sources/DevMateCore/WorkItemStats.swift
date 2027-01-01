@@ -72,6 +72,11 @@ public struct WorkItemStats: Equatable, Sendable {
 
     public func count(_ tile: WorkItemTile) -> Int { counts[tile] ?? 0 }
 
+    /// Counts assigned items a list still being read has not reached.
+    public mutating func raiseAssigned(to total: Int) {
+        counts[.assignedToMe] = max(counts[.assignedToMe] ?? 0, total)
+    }
+
     public init(_ items: [WorkItem], now: Date = Date()) {
         for item in items where item.isOpen {
             open += 1

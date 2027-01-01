@@ -88,6 +88,35 @@ public struct GitHubProjectsProvider: ProjectsProvider {
         try await off { try $0.assignedIssues() }.map(Self.workItem)
     }
 
+    /// A repository's newest issues, then all of them. Assigned issues come
+    /// from the search, which says no more than its own limit.
+    public func pages(of scope: WorkListScope, options: WorkListOptions) -> WorkListPages {
+        let provider = self
+        return .pages { continuation in
+            switch scope {
+            case .everything:
+                throw ProjectsProviderError("GitHub issues are read one repository at a time.")
+            case .assigned:
+                let found = try await provider.assignedItems()
+                continuation.yield(WorkListPage(items: found, total: found.count,
+                                                truncated: found.count >= GitHubCLI.searchLimit))
+            case .container(let repo):
+                let size = max(1, options.limit ?? 100)
+                do {
+                    let first = try await provider.off { try $0.issues(repo: repo, limit: size) }
+                    let more = first.count >= size
+                    continuation.yield(WorkListPage(items: first.map(Self.workItem), total: more ? nil : first.count))
+                    guard more else { return }
+                    try Task.checkCancellation()
+                    let all = try await provider.items(in: repo)
+                    continuation.yield(WorkListPage(items: all, total: all.count))
+                } catch where Self.hasIssuesDisabled(error) {
+                    continuation.yield(WorkListPage(items: [], total: 0))
+                }
+            }
+        }
+    }
+
     public func delete(_ item: WorkItem) async throws {
         let repo = item.container, number = item.number
         try await off { try $0.deleteIssue(repo: repo, number: number) }
