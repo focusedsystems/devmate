@@ -262,13 +262,15 @@ struct WorkKindBadge: View {
 /// A state's colour: grey before work starts, blue while it is under way,
 /// orange once resolved, green when done. Unknown open states are blue.
 enum WorkStateColor {
-    static func color(for item: WorkItem) -> Color {
-        switch item.stateName.lowercased() {
+    static func color(for item: WorkItem) -> Color { color(named: item.stateName, isOpen: item.isOpen) }
+
+    static func color(named name: String, isOpen: Bool = true) -> Color {
+        switch name.lowercased() {
         case "new", "to do", "proposed", "open": return .gray
         case "active", "in progress", "doing", "committed": return .blue
         case "resolved", "removed", "cut": return .orange
         case "closed", "done", "completed": return .green
-        default: return item.isOpen ? .blue : .green
+        default: return isOpen ? .blue : .green
         }
     }
 }

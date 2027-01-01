@@ -30,7 +30,8 @@ public enum WorkItemTile: String, CaseIterable, Sendable, Identifiable, Codable 
     /// and `issues` matches the items of a provider with no types.
     public func matches(_ item: WorkItem, now: Date = Date()) -> Bool {
         guard item.isOpen else { return false }
-        let week = now.addingTimeInterval(-7 * 86_400)
+        // Today and the six days before it, so a count is the sum of its days.
+        let week = WorkItemStats.weekStart(now)
         switch self {
         case .assignedToMe:
             return true
@@ -92,6 +93,47 @@ public struct WorkItemStats: Equatable, Sendable {
         item.tags.contains { $0.name.lowercased() == "blocked" }
             || item.stateName.lowercased().contains("blocked")
             || (item.boardColumn ?? "").lowercased().contains("blocked")
+    }
+
+    // MARK: Over time
+
+    static func weekStart(_ now: Date, calendar: Calendar = .current) -> Date {
+        let today = calendar.startOfDay(for: now)
+        return calendar.date(byAdding: .day, value: -6, to: today) ?? today
+    }
+
+    /// One day, or one band of ages, and how many items fall in it.
+    public struct Period: Equatable, Sendable, Identifiable {
+        public var start: Date
+        public var count: Int
+        public var id: Date { start }
+    }
+
+    /// Items on each of the last seven days, today last.
+    public static func perDay(_ items: [WorkItem], now: Date = Date(), calendar: Calendar = .current,
+                              date: (WorkItem) -> Date?) -> [Period] {
+        let first = weekStart(now, calendar: calendar)
+        var counts = [Int](repeating: 0, count: 7)
+        for item in items {
+            guard let when = date(item), when >= first else { continue }
+            let day = calendar.dateComponents([.day], from: first, to: calendar.startOfDay(for: when)).day ?? 0
+            counts[min(max(day, 0), 6)] += 1
+        }
+        return counts.enumerated().map { index, count in
+            Period(start: calendar.date(byAdding: .day, value: index, to: first) ?? first, count: count)
+        }
+    }
+
+    /// Items by how many days ago a date was. `limits` are the days at which
+    /// one band ends and the next begins, so there is one more band than limits.
+    public static func byAge(_ items: [WorkItem], limits: [Int], now: Date = Date(), date: (WorkItem) -> Date?) -> [Int] {
+        var counts = [Int](repeating: 0, count: limits.count + 1)
+        for item in items {
+            guard let when = date(item) else { continue }
+            let days = now.timeIntervalSince(when) / 86_400
+            counts[limits.firstIndex { days < Double($0) } ?? limits.count] += 1
+        }
+        return counts
     }
 
     /// Counts by a value, most first then by name; items without one are

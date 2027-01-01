@@ -28,6 +28,8 @@ public struct IssueQuery: Equatable, Sendable, Codable {
     public var areas: Set<String> = []
     public var iterations: Set<String> = []
     public var kinds: Set<String> = []
+    /// The host's own state names, such as New or Active.
+    public var stateNames: Set<String> = []
     public var priorities: Set<Int> = []
     /// People's ids, which may include `IssueQuery.unassigned`.
     public var people: Set<String> = []
@@ -53,7 +55,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         case tag = "label"
         case person = "assignee"
         case plan = "milestone"
-        case state, search, areas, iterations, kinds, priorities, people, rollup, project
+        case state, search, areas, iterations, kinds, priorities, people, rollup, project, stateNames
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,6 +73,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         people = try values.decodeIfPresent(Set<String>.self, forKey: .people) ?? []
         rollup = try values.decodeIfPresent(String.self, forKey: .rollup)
         project = try values.decodeIfPresent(String.self, forKey: .project)
+        stateNames = try values.decodeIfPresent(Set<String>.self, forKey: .stateNames) ?? []
     }
 
     public init(container: String? = nil, tag: String? = nil, person: String? = nil, plan: String? = nil,
@@ -85,12 +88,12 @@ public struct IssueQuery: Equatable, Sendable, Codable {
 
     public var isFiltered: Bool {
         container != nil || tag != nil || person != nil || plan != nil || !search.isEmpty || !areas.isEmpty
-            || !iterations.isEmpty || !kinds.isEmpty || !priorities.isEmpty || !people.isEmpty || rollup != nil || project != nil
+            || !iterations.isEmpty || !kinds.isEmpty || !priorities.isEmpty || !people.isEmpty || rollup != nil || project != nil || !stateNames.isEmpty
     }
 
     /// How many of the multi-value filters are on, for a badge.
     public var multiFilterCount: Int {
-        [areas.isEmpty, iterations.isEmpty, kinds.isEmpty, priorities.isEmpty, people.isEmpty].filter { !$0 }.count
+        [areas.isEmpty, iterations.isEmpty, kinds.isEmpty, priorities.isEmpty, people.isEmpty, stateNames.isEmpty].filter { !$0 }.count
     }
 
     public func matches(_ item: WorkItem) -> Bool {
@@ -119,6 +122,7 @@ public struct IssueQuery: Equatable, Sendable, Codable {
         }
         if !areas.isEmpty, !areas.contains(item.area ?? Self.noArea) { return false }
         if !iterations.isEmpty, !iterations.contains(item.plan?.title ?? Self.noPlan) { return false }
+        if !stateNames.isEmpty, !stateNames.contains(item.stateName) { return false }
         if !kinds.isEmpty, !kinds.contains(item.kind ?? "") { return false }
         if !priorities.isEmpty, !priorities.contains(item.priority ?? 0) { return false }
         if !people.isEmpty {
