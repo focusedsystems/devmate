@@ -144,9 +144,9 @@ public struct DevMetricTile: View {
                     Button(link.label, action: link.open).buttonStyle(.plain).foregroundStyle(isOn ? Color.white : Color.accentColor)
                         .help(link.help).accessibilityLabel("Open \(link.help)")
                 }
-                if more > 0 { Text("+\(more)").foregroundStyle(soft) }
+                if more > 0 { Text("+\(more)").foregroundStyle(soft).fixedSize() }
             }
-            .devFont(.caption).monospacedDigit().lineLimit(1)
+            .devFont(.caption).lineLimit(1).truncationMode(.tail)
             .padding(.bottom, 4)
         }
     }

@@ -5,7 +5,7 @@ import SwiftUI
 // made and last changed, and its state now, but not the states it was in
 // before, so nothing here is drawn as a trend of state.
 extension ProjectsModel {
-    private static let blockedShown = 2
+    private static let blockedShown = 1
 
     func tileGraphs(_ stats: WorkItemStats, now: Date = Date()) -> [WorkItemTile: DevTileGraph] {
         let items = widgetItems
@@ -27,7 +27,7 @@ extension ProjectsModel {
         let blocked = rows(.blocked).sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
         if !blocked.isEmpty {
             graphs[.blocked] = .links(blocked.prefix(Self.blockedShown).map { item in
-                DevTileGraph.Link("#\(item.number)", help: "#\(item.number) \(item.title)") { [weak self] in self?.openLightbox(item.id) }
+                DevTileGraph.Link(item.title, help: "#\(item.number) \(item.title)") { [weak self] in self?.openLightbox(item.id) }
             }, more: max(0, blocked.count - Self.blockedShown))
         }
         return graphs
