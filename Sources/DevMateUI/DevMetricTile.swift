@@ -86,7 +86,7 @@ public struct DevMetricTile: View {
                 Text(title).devFont(.caption).lineLimit(1)
                 if let detail {
                     Spacer(minLength: 0)
-                    Text(detail).devFont(.caption).lineLimit(1).foregroundStyle(soft)
+                    Text(detail).devFont(.caption).lineLimit(1).foregroundStyle(Color.secondary)
                 }
             }
             .allowsHitTesting(false)
@@ -98,13 +98,15 @@ public struct DevMetricTile: View {
             }
             .frame(height: 34 * CGFloat(scale))
         }
-        .foregroundStyle(isOn ? Color.white : Color.primary)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             Button(action: action) {
-                RoundedRectangle(cornerRadius: 8).fill(isOn ? Color.accentColor : Color.primary.opacity(0.07))
+                // A tint and an outline rather than a solid fill, so the
+                // graph keeps its colours while its tile is on.
+                RoundedRectangle(cornerRadius: 8).fill(isOn ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.07))
+                    .overlay { if isOn { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2) } }
             }
             .buttonStyle(.plain)
             .help(help)
@@ -114,37 +116,34 @@ public struct DevMetricTile: View {
         }
     }
 
-    private var soft: Color { isOn ? Color.white.opacity(0.85) : Color.secondary }
-    private var mark: Color { isOn ? .white : .accentColor }
-
     @ViewBuilder
     private var picture: some View {
         switch graph {
         case .none: EmptyView()
-        case .segments(let segments, let chosen, let choose): SegmentGraph(segments: segments, chosen: chosen, isOn: isOn, choose: choose)
+        case .segments(let segments, let chosen, let choose): SegmentGraph(segments: segments, chosen: chosen, choose: choose)
         case .share(let part, let whole):
             VStack(alignment: .trailing, spacing: 3) {
-                Capsule().fill(mark.opacity(0.22)).frame(height: 7)
+                Capsule().fill(Color.accentColor.opacity(0.22)).frame(height: 7)
                     .overlay(alignment: .leading) {
                         GeometryReader { proxy in
-                            Capsule().fill(mark).frame(width: part > 0 ? max(7, proxy.size.width * min(part, 1)) : 0)
+                            Capsule().fill(Color.accentColor).frame(width: part > 0 ? max(7, proxy.size.width * min(part, 1)) : 0)
                         }
                     }
                 Text("\(part.formatted(.percent.precision(.fractionLength(0)))) of \(whole)").devFont(.caption).lineLimit(1)
-                    .foregroundStyle(soft)
+                    .foregroundStyle(Color.secondary)
             }
             .frame(maxWidth: 150)
             .padding(.bottom, 3)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-        case .bars(let bars): BarGraph(bars: bars, mark: mark, soft: soft, action: action)
+        case .bars(let bars): BarGraph(bars: bars, action: action)
         case .links(let links, let more):
             HStack(spacing: 6) {
                 ForEach(links) { link in
-                    Button(link.label, action: link.open).buttonStyle(.plain).foregroundStyle(isOn ? Color.white : Color.accentColor)
+                    Button(link.label, action: link.open).buttonStyle(.plain).foregroundStyle(Color.accentColor)
                         .help(link.help).accessibilityLabel("Open \(link.help)")
                 }
-                if more > 0 { Text("+\(more)").foregroundStyle(soft).fixedSize() }
+                if more > 0 { Text("+\(more)").foregroundStyle(Color.secondary).fixedSize() }
             }
             .devFont(.caption).lineLimit(1).truncationMode(.tail)
             .padding(.bottom, 4)
@@ -164,8 +163,6 @@ public struct DevMetricTile: View {
 /// Upright bars from a shared baseline, each with a letter or two under it.
 private struct BarGraph: View {
     let bars: [DevTileGraph.Bar]
-    let mark: Color
-    let soft: Color
     let action: () -> Void
     @Environment(\.devMateFontScale) private var scale
 
@@ -177,9 +174,9 @@ private struct BarGraph: View {
                 VStack(spacing: 1) {
                     Spacer(minLength: 0)
                     UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2)
-                        .fill(bar.count == 0 ? soft.opacity(0.35) : mark.opacity(bar.isCurrent ? 1 : 0.6))
+                        .fill(bar.count == 0 ? Color.secondary.opacity(0.35) : Color.accentColor.opacity(bar.isCurrent ? 1 : 0.6))
                         .frame(height: bar.count == 0 ? 1 : max(2, 21 * CGFloat(scale) * CGFloat(bar.count) / CGFloat(top)))
-                    Text(bar.label).appFont(fixed: 9).foregroundStyle(soft).fixedSize()
+                    Text(bar.label).appFont(fixed: 9).foregroundStyle(Color.secondary).fixedSize()
                 }
                 .frame(width: width * CGFloat(scale))
                 .contentShape(Rectangle())
@@ -196,7 +193,6 @@ private struct BarGraph: View {
 private struct SegmentGraph: View {
     let segments: [DevTileGraph.Segment]
     let chosen: String?
-    let isOn: Bool
     let choose: @MainActor (String) -> Void
 
     var body: some View {
@@ -215,15 +211,13 @@ private struct SegmentGraph: View {
             }
             .frame(height: 9)
             .clipShape(RoundedRectangle(cornerRadius: 3))
-            .overlay { if isOn { RoundedRectangle(cornerRadius: 3).stroke(.white, lineWidth: 1).padding(-1) } }
             HStack(spacing: 10) {
                 ForEach(segments) { segment in
                     part(segment) {
                         HStack(spacing: 4) {
                             Circle().fill(segment.color).frame(width: 7, height: 7)
-                                .overlay { if isOn { Circle().stroke(.white, lineWidth: 1) } }
                             Text(segment.label).fontWeight(chosen == segment.label ? .semibold : nil)
-                            Text(segment.count.formatted()).monospacedDigit().foregroundStyle(isOn ? Color.white : Color.secondary)
+                            Text(segment.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
                         }
                         .fixedSize()
                     }

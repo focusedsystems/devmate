@@ -194,10 +194,10 @@ struct OrchardProvider: ProjectsProvider {
 
 MainActor.assumeIsolated {
     let focus = "orchard#111"
-    draw("tiles", 2000, 420) { $0.mode = .mine }
-    draw("tiles-chosen", 1500, 420) { $0.mode = .mine; $0.query.stateNames = ["Active"] }
-    draw("tiles-on", 1500, 420) { $0.mode = .mine; $0.tile = .assignedToMe }
-    draw("tiles-narrow", 1100, 420) { $0.mode = .mine }
+    draw("tiles", 2000, 700) { $0.mode = .mine }
+    draw("tiles-chosen", 1500, 800) { $0.mode = .mine; $0.query.stateNames = ["Active"] }
+    draw("tiles-on", 1500, 800) { $0.mode = .mine; $0.tile = .assignedToMe }
+    draw("tiles-narrow", 1100, 900) { $0.mode = .mine }
     draw("mine", 1500, 900) { $0.mode = .mine; $0.load(force: true) }
     draw("mine-filtered", 1500, 900) { $0.mode = .mine; $0.query.container = "meadow"; $0.query.rollup = "Offline by default"; $0.selectedItemID = "meadow#210" }
     draw("tree-initiative", 1500, 1000) { $0.mode = .mine; $0.query.rollup = "Offline by default"; $0.expandHierarchy(true); $0.selectedItemID = "meadow#214" }

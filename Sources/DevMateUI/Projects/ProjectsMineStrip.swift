@@ -37,8 +37,11 @@ struct ProjectsTileBar: View {
         HStack(spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 row(tiles, stats, graphs, shown: Set(tiles))
-                // Too narrow for every graph: only the one that splits them all.
-                row(tiles, stats, graphs, shown: [.assignedToMe])
+                // Too narrow for one row of graphs: two rows keep them all.
+                VStack(spacing: 8) {
+                    row(Array(tiles.prefix(4)), stats, graphs, shown: Set(tiles))
+                    if tiles.count > 4 { row(Array(tiles.dropFirst(4)), stats, graphs, shown: Set(tiles)) }
+                }
                 ScrollView(.horizontal) { row(tiles, stats, graphs, shown: [.assignedToMe]).padding(.vertical, 2) }
                     .scrollIndicators(.hidden)
             }
@@ -68,7 +71,7 @@ struct ProjectsTileBar: View {
                               help: isOn ? "Show everything again" : "Show only \(tile.title.lowercased())") {
                     model.tile = isOn ? nil : tile
                 }
-                .devTileShare(minimum: (tile == .assignedToMe ? 330 : hasGraph ? 166 : 124) * CGFloat(scale),
+                .devTileShare(minimum: (tile == .assignedToMe ? 330 : hasGraph ? 166 : 136) * CGFloat(scale),
                               weight: tile == .assignedToMe ? 2 : 1)
             }
         }
