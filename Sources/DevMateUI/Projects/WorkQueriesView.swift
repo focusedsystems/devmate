@@ -255,8 +255,6 @@ struct WorkQueriesView: View {
 
     private var columnHeader: some View {
         HStack(spacing: 8) {
-            headerCell(.id).frame(width: model.queryWidth(.id), alignment: .trailing)
-            resizeHandle(.id)
             headerCell(.title).frame(maxWidth: .infinity, alignment: .leading)
             headerCell(.state).frame(width: model.queryWidth(.state), alignment: .leading)
             resizeHandle(.state)
@@ -407,16 +405,11 @@ struct WorkQueryRowView: View {
 
     private var columns: some View {
         HStack(spacing: 8) {
-            Text(verbatim: "\(item.number)")
-                .devFont(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(width: model.queryWidth(.id), alignment: .trailing)
-            gap
             HStack(spacing: 6) {
                 Color.clear.frame(width: flattened ? 0 : CGFloat(row.depth) * 18, height: 1)
                 WorkItemIcon(item: item).appFont(fixed: 12)
-                Text(item.title).devFont(.body).lineLimit(1).foregroundStyle(.primary).help(item.title)
+                Text(item.title).devFont(.body).lineLimit(1).foregroundStyle(.primary).help(Text(verbatim: "#\(item.number) \(item.title)"))
+                WorkNumberLabel(item: item).devFont(.caption)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             WorkStateLabel(item: item)

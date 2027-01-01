@@ -34,9 +34,9 @@ struct WorkParentLabel: View {
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: "arrow.turn.left.up")
-            Text(verbatim: "#\(parent.number) \(parent.title)").lineLimit(1).truncationMode(.tail)
+            Text(verbatim: parent.title).lineLimit(1).truncationMode(.tail)
         }
-        .help(Text(verbatim: "Parent: \(parent.title)"))
+        .help(Text(verbatim: "Parent: #\(parent.number) \(parent.title)"))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: "Parent \(parent.number), \(parent.title)"))
     }
@@ -73,6 +73,16 @@ struct WorkHierarchyLabels: View {
     private func titles(_ items: [WorkItem]) -> String { items.map { "#\($0.number) \($0.title)" }.joined(separator: "\n") }
 }
 
+/// An item's number, last and quiet: it is for looking something up, not for
+/// reading down a list.
+struct WorkNumberLabel: View {
+    let item: WorkItem
+
+    var body: some View {
+        Text(verbatim: "#\(item.number)").monospacedDigit().foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+    }
+}
+
 /// An item as a two-line row: its title, then everything the columns would
 /// show, wrapping onto another line rather than cutting any of it off.
 struct WorkItemRow: View {
@@ -92,7 +102,6 @@ struct WorkItemRow: View {
                     if item.isLocked { Image(systemName: "lock.fill").devFont(.caption).accessibilityLabel("Locked") }
                 }
                 WidgetFlowLayout(spacing: 9, lineSpacing: 3) {
-                    Text(verbatim: "#\(item.number)").monospacedDigit()
                     WorkStateLabel(item: item)
                     if let kind = item.kind { Text(kind).lineLimit(1) }
                     HStack(spacing: 3) {
@@ -113,6 +122,7 @@ struct WorkItemRow: View {
         .padding(.leading, CGFloat(depth) * 16)
         .padding(.vertical, 5)
         .contentShape(Rectangle())
+        .help(Text(verbatim: "#\(item.number) \(item.title)"))
         .accessibilityElement(children: .combine)
     }
 }

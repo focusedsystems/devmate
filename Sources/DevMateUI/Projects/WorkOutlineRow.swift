@@ -97,14 +97,15 @@ struct WorkOutlineRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentShape(Rectangle())
-        .help(row.isContext ? "\(item.title)\nNot in this list. Shown because something under it is." : item.title)
+        .help(Text(verbatim: "#\(item.number) \(item.title)" + (row.isContext ? "\nNot in this list. Shown because something under it is." : "")))
         .accessibilityElement(children: .combine)
         .outlineAccessibility(model: model, row: row)
     }
 }
 
 /// The second line. It drops what the icon already says, then tags, before it
-/// cuts anything short.
+/// cuts anything short. The number is in
+/// the row's tooltip.
 private struct OutlineFacts: View {
     let item: WorkItem
     let openBelow: Int
@@ -121,7 +122,6 @@ private struct OutlineFacts: View {
 
     private func line(tags: Int, kind: Bool, person: Bool = true) -> some View {
         HStack(spacing: 8) {
-            Text(verbatim: "#\(item.number)").monospacedDigit()
             WorkStateLabel(item: item)
             if openBelow > 0 { Text("\(openBelow) open").monospacedDigit().help("\(openBelow) unfinished under it") }
             if !blockers.isEmpty {

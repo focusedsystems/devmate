@@ -638,16 +638,17 @@ struct WorkItemTable: View {
 
     @TableColumnBuilder<WorkItem, KeyPathComparator<WorkItem>>
     private func leadingColumns(_ places: [WorkItem.ID: WorkOutline.Row]) -> some TableColumnContent<WorkItem, KeyPathComparator<WorkItem>> {
-            TableColumn("ID", value: \.number) { item in
-                Text(verbatim: "\(item.number)").devFont(.body).monospacedDigit().foregroundStyle(.secondary)
-            }
-            .width(min: 40, ideal: 56)
-            .customizationID("number")
             TableColumn("Title", value: \.title) { item in
                 CopyTitleCell(model: model, item: item, place: places[item.id])
             }
             .width(min: 220, ideal: 420)
             .customizationID("title")
+            TableColumn("ID", value: \.number) { item in
+                Text(verbatim: "\(item.number)").devFont(.body).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .width(min: 40, ideal: 56)
+            .defaultVisibility(.hidden)
+            .customizationID("number")
             TableColumn(words.state, value: \.stateName) { item in
                 WorkStateLabel(item: item).devFont(.body).foregroundStyle(.secondary)
             }
@@ -710,7 +711,7 @@ struct WorkItemTable: View {
 
     /// Every column's customization id, in the table's order. Hidden and
     /// shown columns are saved under these.
-    static let columnIDs = ["number", "title", "state", "tags", "people", "updated",
+    static let columnIDs = ["title", "number", "state", "tags", "people", "updated",
                             "priority", "area", "container", "plan", "due"]
 
     @ViewBuilder

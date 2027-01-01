@@ -126,7 +126,9 @@ extension ProjectsModel {
         let row = rows[index]
         if right {
             guard row.hasChildren else { return nil }
-            return row.isExpanded ? { self.selectRow(rows[index + 1].id) } : { self.setExpanded(row.id, true) }
+            guard row.isExpanded else { return { self.setExpanded(row.id, true) } }
+            let child = rows[index + 1].id
+            return { self.selectRow(child) }
         }
         if row.isExpanded { return { self.setExpanded(row.id, false) } }
         guard let parent = rows[..<index].last(where: { $0.depth == row.depth - 1 }) else { return nil }

@@ -268,14 +268,13 @@ struct ProjectsWidgetStrip: View {
             ForEach(list.items) { item in
                 Button { model.openLightbox(item.id) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verbatim: "\(item.number)").devFont(.caption).monospacedDigit().foregroundStyle(.secondary)
                         Text(item.title).devFont(.caption).lineLimit(1).truncationMode(.tail)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(item.title)
+                .help(Text(verbatim: "#\(item.number) \(item.title)"))
             }
             if list.total > list.items.count {
                 Button("Show all \(list.total)") { model.tile = list.tile }
