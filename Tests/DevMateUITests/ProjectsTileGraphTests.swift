@@ -1,4 +1,5 @@
 import DevMateCore
+import SwiftUI
 import XCTest
 @testable import DevMateUI
 
@@ -82,5 +83,28 @@ final class ProjectsTileGraphTests: XCTestCase {
         XCTAssertEqual(tile.spoken, "Monday 59.2M, Tuesday 7")
         XCTAssertEqual(DevMetricTile("Share", value: "16%") {}.spokenLabel, "Share, 16%")
         XCTAssertEqual(DevMetricTile("Items", value: 1_200) {}.spokenLabel, "Items, \(1_200.formatted())")
+    }
+
+    func testSmallPartsStayInsideTheBar() {
+        for counts in [[99, 1], [1, 400, 1, 1], [5, 5], [1], [0, 3]] {
+            let widths = SegmentGraph.widths(counts, in: 200)
+            XCTAssertEqual(widths.reduce(0, +) + CGFloat(counts.count - 1) * 2, 200, accuracy: 0.01, "\(counts)")
+            XCTAssertGreaterThanOrEqual(widths.min() ?? 0, 4, "\(counts)")
+        }
+        XCTAssertEqual(SegmentGraph.widths([5, 5], in: 202), [100, 100])
+    }
+
+    func testCrowdedBarLabelsAreThinnedOut() {
+        XCTAssertEqual(BarGraph.labelStep(["M", "T", "W"], pitch: 12), 1)
+        XCTAssertEqual(BarGraph.labelStep(["10", "11", "12"], pitch: 12), 2)
+        XCTAssertEqual(BarGraph.labelStep(["<1w", "1-4w", ">4w"], pitch: 28), 1)
+    }
+
+    func testARowAsksForWhatItsTilesNeed() {
+        func width(_ value: String) -> CGFloat {
+            NSHostingView(rootView: DevTileRow { DevMetricTile("Tokens", value: value) {} }.fixedSize()).fittingSize.width
+        }
+        XCTAssertGreaterThan(width("1,234,567,890"), width("7") + 40)
+        XCTAssertLessThanOrEqual(width(String(repeating: "9", count: 200)), DevTileRow.mostForContent)
     }
 }
