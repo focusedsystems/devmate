@@ -316,18 +316,28 @@ public struct GitHubCLI: Sendable {
     /// Long enough to page through thousands of items.
     static let longRead: TimeInterval = 300
 
+    /// An older `gh` does not know an issue's parent and refuses the whole
+    /// read, so the list is read again without it.
+    private func withParent<T>(_ read: (_ fields: String) throws -> T) throws -> T {
+        do { return try read(Self.issueFields + ",parent") }
+        catch where error.localizedDescription.contains("Unknown JSON field") { return try read(Self.issueFields) }
+    }
+
     /// `state` is open, closed or all. Every issue, unless `limit` is given.
     public func issues(repo: String, state: String = "all", limit: Int? = nil) throws -> [GitHubIssue] {
-        var rows = try decode([GitHubIssue].self, ["issue", "list", "-R", slug(repo), "--state", state,
-                                                   "--limit", "\(limit ?? Self.everything)", "--json", Self.issueFields],
-                              timeout: limit == nil ? Self.longRead : 40)
+        var rows = try withParent { fields in
+            try decode([GitHubIssue].self, ["issue", "list", "-R", slug(repo), "--state", state,
+                                            "--limit", "\(limit ?? Self.everything)", "--json", fields],
+                       timeout: limit == nil ? Self.longRead : 40)
+        }
         for index in rows.indices { rows[index].repo = repo }
         return rows
     }
 
     public func issue(repo: String, number: Int) throws -> GitHubIssue {
-        var issue = try decode(GitHubIssue.self, ["issue", "view", "\(number)", "-R", slug(repo), "--json",
-                                                  Self.issueFields + ",body,comments"])
+        var issue = try withParent { fields in
+            try decode(GitHubIssue.self, ["issue", "view", "\(number)", "-R", slug(repo), "--json", fields + ",body,comments"])
+        }
         issue.repo = repo
         return issue
     }

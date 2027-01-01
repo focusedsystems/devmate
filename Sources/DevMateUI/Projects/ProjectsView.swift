@@ -584,10 +584,11 @@ struct WorkItemTable: View {
                 WorkItemList(model: model) { emptyState }
             } else {
                 VStack(spacing: 0) {
-                    if model.offersProjectPicker || model.offersRollupPicker {
+                    if model.offersProjectPicker || model.offersRollupPicker || model.offersHierarchy {
                         HStack(spacing: 14) {
                             ListFilterPickers(model: model)
                             Spacer(minLength: 0)
+                            ListStyleToggle(model: model)
                         }
                         .padding(.horizontal, 12).padding(.vertical, 5)
                         Divider()
@@ -600,12 +601,14 @@ struct WorkItemTable: View {
 
     @ViewBuilder
     private var table: some View {
-        let rows = model.visible.sorted(using: model.sort.comparator)
-        Table(of: WorkItem.self, selection: $model.selectedItemID, sortOrder: sortBinding,
+        let outline = model.listRows
+        let rows = outline.map(\.item)
+        let places = model.showsHierarchy ? Dictionary(uniqueKeysWithValues: outline.map { ($0.id, $0) }) : [:]
+        Table(of: WorkItem.self, selection: Binding(get: { model.selectedItemID }, set: model.selectRow), sortOrder: sortBinding,
               columnCustomization: $model.columnCustomization) {
             // A column builder takes ten columns at most, so they come in two
             // groups. Right-clicking the header shows or hides any of them.
-            leadingColumns
+            leadingColumns(places)
             trailingColumns
         } rows: {
             ForEach(rows) { item in
@@ -614,6 +617,7 @@ struct WorkItemTable: View {
                                             url: item.url, agentText: model.agentContext(item).text))
             }
         }
+        .outlineKeys(model)
         .contextMenu(forSelectionType: WorkItem.ID.self) { ids in
             if let item = rows.first(where: { ids.contains($0.id) }) {
                 WorkItemMenuItems(model: model, item: item)
@@ -633,14 +637,14 @@ struct WorkItemTable: View {
     private var words: ProjectsVocabulary { model.vocabulary }
 
     @TableColumnBuilder<WorkItem, KeyPathComparator<WorkItem>>
-    private var leadingColumns: some TableColumnContent<WorkItem, KeyPathComparator<WorkItem>> {
+    private func leadingColumns(_ places: [WorkItem.ID: WorkOutline.Row]) -> some TableColumnContent<WorkItem, KeyPathComparator<WorkItem>> {
             TableColumn("ID", value: \.number) { item in
                 Text(verbatim: "\(item.number)").devFont(.body).monospacedDigit().foregroundStyle(.secondary)
             }
             .width(min: 40, ideal: 56)
             .customizationID("number")
             TableColumn("Title", value: \.title) { item in
-                CopyTitleCell(model: model, item: item)
+                CopyTitleCell(model: model, item: item, place: places[item.id])
             }
             .width(min: 220, ideal: 420)
             .customizationID("title")

@@ -9,6 +9,8 @@ struct WorkGraphFacts {
     var branches: [WorkItem.ID: [WorkItem]] = [:]
     var relations: [WorkItem.ID: Relations] = [:]
     var dependencies: WorkDependencies?
+    /// Parents that no list held, such as closed ones over open work.
+    var parents: [WorkItem.ID: WorkItem] = [:]
 }
 
 // How items connect: the hierarchy lines on the list and board, and the map.
@@ -18,6 +20,7 @@ extension ProjectsModel {
         if let cachedGraph { return cachedGraph }
         var graph = WorkGraph()
         for (id, branch) in graphFacts.branches { graph.setBranch(branch, under: id) }
+        graph.insert(Array(graphFacts.parents.values))
         graph.insert(loadedItems)
         if let dependencies = graphFacts.dependencies { graph.setDependencies(dependencies) }
         for fact in graphFacts.relations.values {

@@ -5,6 +5,8 @@ import SwiftUI
 /// sort menu, so the two filters used most are always in sight.
 struct ListFilterPickers: View {
     @ObservedObject var model: ProjectsModel
+    /// The most letters a picker's label shows.
+    var limit = 34
 
     private var words: ProjectsVocabulary { model.vocabulary }
 
@@ -35,7 +37,7 @@ struct ListFilterPickers: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            Text(Self.short(selection.wrappedValue ?? all))
+            Text(Self.short(selection.wrappedValue ?? all, limit: limit))
                 .fontWeight(selection.wrappedValue == nil ? .regular : .semibold)
         }
         .menuStyle(.borderlessButton)
@@ -47,5 +49,5 @@ struct ListFilterPickers: View {
     }
 
     /// A menu's label takes its full width, so a long title is cut here.
-    static func short(_ title: String) -> String { title.count > 34 ? title.prefix(33) + "…" : title }
+    static func short(_ title: String, limit: Int = 34) -> String { title.count > limit ? title.prefix(limit - 1) + "…" : title }
 }

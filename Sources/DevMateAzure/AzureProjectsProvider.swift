@@ -257,6 +257,10 @@ public struct AzureProjectsProvider: ProjectsProvider {
         }
     }
 
+    public func items(numbered numbers: [Int], in container: String) async throws -> [WorkItem] {
+        try await readAll(numbers, project: nil)
+    }
+
     public func metadata(for container: String) async throws -> WorkMetadata {
         async let tags = off { try $0.decode(AzList<AzTag>.self, project: container, path: "wit/tags",
                                              apiVersion: "7.1-preview.1").value }

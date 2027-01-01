@@ -123,26 +123,44 @@ struct WorkItemList<Empty: View>: View {
     @ViewBuilder let empty: () -> Empty
 
     var body: some View {
-        let rows = model.visible.sorted(using: model.sort.comparator)
+        let rows = model.listRows, isTree = model.showsHierarchy
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                WorkItemSortMenu(model: model)
-                ListFilterPickers(model: model)
-                Spacer(minLength: 0)
+            // Shorter labels where the list is narrow, so that the header is
+            // never wider than the rows under it.
+            ViewThatFits(in: .horizontal) {
+                ForEach([34, 26, 20, 16, 13, 11, 9], id: \.self) { limit in
+                    HStack(spacing: limit > 16 ? 14 : 8) {
+                        WorkItemSortMenu(model: model)
+                        ListFilterPickers(model: model, limit: limit)
+                        Spacer(minLength: 0)
+                        ListStyleToggle(model: model)
+                    }
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 5)
             Divider()
-            List(selection: $model.selectedItemID) {
-                ForEach(rows) { item in
-                    WorkItemRow(model: model, item: item)
+            List(selection: Binding(get: { model.selectedItemID }, set: model.selectRow)) {
+                ForEach(rows) { row in
+                    let item = row.item
+                    Group {
+                        if isTree {
+                            // No gaps between rows, so the lines meet.
+                            WorkOutlineRow(model: model, row: row)
+                                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 8))
+                                .listRowSeparator(.hidden)
+                        } else {
+                            WorkItemRow(model: model, item: item)
+                        }
+                    }
                         .tag(item.id)
                         .draggable(WorkCardDrag(boardKey: "table", cardID: item.id, columnKey: nil, title: item.title,
                                                 url: item.url, agentText: model.agentContext(item).text))
                 }
             }
             .listStyle(.inset)
+            .outlineKeys(model)
             .contextMenu(forSelectionType: WorkItem.ID.self) { ids in
-                if let item = rows.first(where: { ids.contains($0.id) }) { WorkItemMenuItems(model: model, item: item) }
+                if let item = rows.first(where: { ids.contains($0.id) })?.item { WorkItemMenuItems(model: model, item: item) }
             } primaryAction: { ids in
                 if let item = rows.first(where: { ids.contains($0.id) }) { model.presentLightbox(item.id) }
             }
