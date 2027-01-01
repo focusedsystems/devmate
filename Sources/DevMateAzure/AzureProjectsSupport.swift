@@ -267,12 +267,36 @@ extension AzureProjectsProvider {
             + "AND [System.State] NOT IN (\(closedList(workflow))) ORDER BY [System.ChangedDate] DESC"
     }
 
-    /// The most items one list reads.
-    static let listLimit = 200
+    /// The most items one request for their fields takes.
+    static let pageSize = 200
+    /// How many of those requests are out at once.
+    static let readsAtOnce = 4
+    /// The most ids one query returns. A longer list is read on by id.
+    static let queryLimit = 20_000
 
-    static func wiql(_ query: String, project: String?, cli: AzureCLI, limit: Int = listLimit) throws -> [Int] {
+    static func wiql(_ query: String, project: String?, cli: AzureCLI, limit: Int) throws -> [Int] {
         try cli.decode(AzWiqlResult.self, project: project, path: "wit/wiql", query: [("$top", "\(limit)")],
                        method: "POST", body: AzureJSON.text(["query": query]), contentType: "application/json").ids
+    }
+
+    /// Every id a query finds, however many there are.
+    static func allIDs(_ query: String, project: String?, cli: AzureCLI) throws -> [Int] {
+        try allIDs(query, limit: queryLimit) { try wiql($0, project: project, cli: cli, limit: queryLimit) }
+    }
+
+    /// The query's own order for as many as one answer holds. A full answer
+    /// may have left some out, so the list is then read again in id order,
+    /// each time from where the last answer ended.
+    static func allIDs(_ query: String, limit: Int, read: (String) throws -> [Int]) throws -> [Int] {
+        var ids = try read(query)
+        guard ids.count >= limit, let order = query.range(of: " ORDER BY ", options: .backwards) else { return ids }
+        var seen = Set(ids), last = 0
+        while true {
+            let page = try read("\(query[..<order.lowerBound]) AND [System.Id] > \(last) ORDER BY [System.Id]")
+            ids += page.filter { seen.insert($0).inserted }
+            guard page.count >= limit, let end = page.last, end > last else { return ids }
+            last = end
+        }
     }
 
     static func rawItems(_ ids: [Int], project: String?, fields: [String], cli: AzureCLI) throws -> [AzWorkItem] {

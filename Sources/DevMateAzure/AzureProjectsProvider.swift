@@ -49,10 +49,11 @@ public struct AzureProjectsProvider: ProjectsProvider {
     public var onlyBoardsWithStateMappings = false
     /// The query folders to list, such as a shared root. Empty lists them all.
     public var queryRoots: [String] = []
-    /// The most items one container read takes.
-    public var listLimit = AzureProjectsProvider.listLimit
-    /// The most items one board read takes. Boards page past `listLimit`.
-    public var boardLimit = 2000
+    /// How many items a list shows first when its reader does not say. It
+    /// limits nothing: every item is read.
+    public var listLimit = AzureProjectsProvider.pageSize
+    /// The most cards one board shows. Nil, the default, shows every one.
+    public var boardLimit: Int?
     /// Signs requests for attachments and images when the app has no token
     /// source of its own.
     public var requestAuthorizer: (@Sendable (URLRequest) async throws -> URLRequest)?
@@ -121,43 +122,119 @@ public struct AzureProjectsProvider: ProjectsProvider {
     // MARK: Items
 
     public func items(in container: String) async throws -> [WorkItem] {
-        try await items(in: container, options: WorkListOptions(limit: listLimit)).items
+        try await items(in: container, options: WorkListOptions()).items
     }
 
     public func items(in container: String, options: WorkListOptions) async throws -> WorkListResult {
-        let workflow = workflow
-        let limit = options.limit ?? listLimit
-        return try await off { cli in
-            let query = Self.itemsQuery(project: container, includeClosed: options.includeClosed, workflow: workflow)
-            let ids = try Self.wiql(query, project: container, cli: cli, limit: limit + 1)
-            let read = Array(ids.prefix(limit))
-            return WorkListResult(items: try Self.read(read, project: container, fields: Self.listFields,
-                                                       workflow: workflow, cli: cli),
-                                  truncated: ids.count > read.count)
-        }
+        try await list(.container(container), options: options)
     }
 
     /// Every project's items in one query, closed ones too when asked.
     public func allItems(options: WorkListOptions) async throws -> WorkListResult {
+        try await list(.everything, options: options)
+    }
+
+    /// The ids of a list, newest change first.
+    private func listIDs(_ scope: WorkListScope, includeClosed: Bool) async throws -> [Int] {
         let workflow = workflow, projects = projects
-        let limit = options.limit ?? listLimit
-        return try await off { cli in
-            let query = Self.orgQuery(projects: projects, includeClosed: options.includeClosed, workflow: workflow)
-            let ids = try Self.wiql(query, project: nil, cli: cli, limit: limit + 1)
-            let read = Array(ids.prefix(limit))
-            return WorkListResult(items: try Self.read(read, project: nil, fields: Self.listFields,
-                                                       workflow: workflow, cli: cli),
-                                  truncated: ids.count > read.count)
+        let query: String
+        switch scope {
+        case .container(let name): query = Self.itemsQuery(project: name, includeClosed: includeClosed, workflow: workflow)
+        case .everything: query = Self.orgQuery(projects: projects, includeClosed: includeClosed, workflow: workflow)
+        case .assigned: query = Self.assignedQuery(workflow: workflow)
         }
+        return try await paced { try Self.allIDs(query, project: scope.project, cli: $0) }
+    }
+
+    private func list(_ scope: WorkListScope, options: WorkListOptions) async throws -> WorkListResult {
+        let ids = try await listIDs(scope, includeClosed: options.includeClosed)
+        let wanted = options.limit.map { Array(ids.prefix($0)) } ?? ids
+        return WorkListResult(items: try await readAll(wanted, project: scope.project), truncated: wanted.count < ids.count)
+    }
+
+    /// The ids come first, so the total is known with the first page; the
+    /// items follow, a few requests at a time.
+    public func pages(of scope: WorkListScope, options: WorkListOptions) -> WorkListPages {
+        let provider = self
+        return .pages { continuation in
+            let ids = try await provider.listIDs(scope, includeClosed: options.includeClosed)
+            guard !ids.isEmpty else {
+                continuation.yield(WorkListPage(items: [], total: 0))
+                return
+            }
+            let first = max(1, min(options.limit ?? provider.listLimit, Self.pageSize))
+            try await provider.readRaw(ids, first: first, project: scope.project, fields: Self.listFields) { rows in
+                continuation.yield(WorkListPage(items: provider.items(from: rows, project: scope.project), total: ids.count))
+            }
+        }
+    }
+
+    private func items(from rows: [AzWorkItem], project: String?) -> [WorkItem] {
+        rows.map { Self.workItem($0, workflow: workflow, cli: cli, project: project ?? "", full: false) }
+    }
+
+    /// The first page alone, then the rest in pages of what one request takes.
+    static func chunks(_ ids: [Int], first: Int = pageSize) -> [[Int]] {
+        guard !ids.isEmpty else { return [] }
+        let tail = Array(ids.dropFirst(first))
+        return [Array(ids.prefix(first))] + stride(from: 0, to: tail.count, by: pageSize).map {
+            Array(tail[$0..<min($0 + pageSize, tail.count)])
+        }
+    }
+
+    /// Reads the fields of every id in pages, the first by itself so it shows
+    /// soonest and the rest a few at a time. Stops when its task is cancelled.
+    func readRaw(_ ids: [Int], first: Int = AzureProjectsProvider.pageSize, project: String?, fields: [String],
+                 each: ([AzWorkItem]) -> Void) async throws {
+        let chunks = Self.chunks(ids, first: first)
+        guard let head = chunks.first else { return }
+        each(try await readChunk(head, project: project, fields: fields))
+        try await withThrowingTaskGroup(of: [AzWorkItem].self) { group in
+            var waiting = chunks.dropFirst().makeIterator()
+            func addNext() {
+                guard let chunk = waiting.next() else { return }
+                group.addTask { try await readChunk(chunk, project: project, fields: fields) }
+            }
+            for _ in 0..<Self.readsAtOnce { addNext() }
+            while let rows = try await group.next() {
+                try Task.checkCancellation()
+                each(rows)
+                addNext()
+            }
+        }
+    }
+
+    private func readChunk(_ ids: [Int], project: String?, fields: [String]) async throws -> [AzWorkItem] {
+        try await paced { try Self.rawItems(ids, project: project, fields: fields, cli: $0) }
+    }
+
+    /// Every one of these items, in the order of `ids`.
+    func readAllRaw(_ ids: [Int], project: String?, fields: [String]) async throws -> [AzWorkItem] {
+        var found: [AzWorkItem] = []
+        try await readRaw(ids, project: project, fields: fields) { found += $0 }
+        let order = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return found.sorted { (order[$0.id] ?? 0) < (order[$1.id] ?? 0) }
+    }
+
+    func readAll(_ ids: [Int], project: String?) async throws -> [WorkItem] {
+        items(from: try await readAllRaw(ids, project: project, fields: Self.listFields), project: project)
+    }
+
+    /// A read that waits when Azure DevOps asks for fewer requests, and tries
+    /// again after one it turned away.
+    func paced<T: Sendable>(_ work: @escaping @Sendable (AzureCLI) throws -> T) async throws -> T {
+        let pace = AzurePace.shared(for: cli.organization)
+        for _ in 0..<AzurePace.retries {
+            try await pace.wait()
+            do { return try await off(work) } catch let error as AzureThrottledError { pace.hold(for: error.retryAfter) }
+        }
+        try await pace.wait()
+        return try await off(work)
     }
 
     /// Everything assigned to the signed-in person that is not finished.
     public func assignedItems() async throws -> [WorkItem] {
-        let workflow = workflow, limit = listLimit
-        return try await off { cli in
-            let ids = try Self.wiql(Self.assignedQuery(workflow: workflow), project: nil, cli: cli, limit: limit)
-            return try Self.read(ids, project: nil, fields: Self.listFields, workflow: workflow, cli: cli)
-        }
+        try await list(.assigned, options: WorkListOptions()).items
     }
 
     public func item(container: String, number: Int) async throws -> WorkItem {
@@ -339,8 +416,8 @@ public struct AzureProjectsProvider: ProjectsProvider {
 
     public func board(id: String) async throws -> WorkBoard {
         let (project, boardTeam, boardID) = try Self.splitBoard(id)
-        let team = team, workflow = workflow, limit = boardLimit
-        return try await off { cli in
+        let team = team, workflow = workflow
+        let (board, field, all) = try await paced { cli in
             let name = try boardTeam ?? team ?? Self.defaultTeam(project: project, cli: cli)
             let board = try cli.decode(AzBoard.self, project: project, team: name,
                                        path: "work/boards/\(AzureCLI.encode(boardID))")
@@ -353,12 +430,12 @@ public struct AzureProjectsProvider: ProjectsProvider {
             // Closed items of the board's types come too: they are what its
             // outgoing column holds.
             let query = Self.boardQuery(project: project, types: types.sorted(), workflow: workflow, includeClosed: true)
-            let ids = try Self.wiql(query, project: project, cli: cli, limit: limit + 1)
-            let read = Array(ids.prefix(limit))
-            let rows = try Self.rawItems(read, project: project, fields: Self.listFields + [field], cli: cli)
-            return Self.workBoard(board, project: project, team: boardTeam, field: field, rows: rows, cli: cli,
-                                  workflow: workflow, truncated: ids.count > read.count, limit: limit)
+            return (board, field, try Self.allIDs(query, project: project, cli: cli))
         }
+        let ids = boardLimit.map { Array(all.prefix($0)) } ?? all
+        let rows = try await readAllRaw(ids, project: project, fields: Self.listFields + [field])
+        return Self.workBoard(board, project: project, team: boardTeam, field: field, rows: rows, cli: cli,
+                              workflow: workflow, truncated: all.count > ids.count, limit: boardLimit)
     }
 
     /// Moves a card by setting the state its column maps to for the item's
@@ -441,22 +518,25 @@ public struct AzureProjectsProvider: ProjectsProvider {
                          text: query.wiql)
     }
 
-    /// The most rows one query reads.
-    static let queryRowLimit = 500
+    /// A saved query's own answer. One that finds more than the server
+    /// returns says so, since its text cannot be read on from there.
+    private func answer(to query: WorkQuerySummary) async throws -> (project: String, found: AzWiqlResult) {
+        let (project, queryID) = try Self.split(query.id)
+        let found = try await paced { cli in
+            try cli.decode(AzWiqlResult.self, project: project, path: "wit/wiql/\(AzureCLI.encode(queryID))",
+                           query: [("$top", "\(Self.queryLimit)")])
+        }
+        return (project, found)
+    }
 
     public func results(of query: WorkQuerySummary) async throws -> WorkQueryResult {
-        let (project, queryID) = try Self.split(query.id)
-        let workflow = workflow
-        return try await off { cli in
-            let result = try cli.decode(AzWiqlResult.self, project: project, path: "wit/wiql/\(AzureCLI.encode(queryID))")
-            let ids = result.ids
-            let read = Array(ids.prefix(Self.queryRowLimit))
-            let items = try Self.read(read, project: project, fields: Self.listFields, workflow: workflow, cli: cli)
-            let truncated = ids.count > read.count
-            guard let links = result.links else { return WorkQueryResult(items: items, truncated: truncated) }
-            let byNumber = Dictionary(items.map { ($0.number, $0) }, uniquingKeysWith: { first, _ in first })
-            return WorkQueryResult.tree(links: links, items: byNumber, truncated: truncated)
-        }
+        let (project, found) = try await answer(to: query)
+        let ids = found.ids
+        let items = try await readAll(ids, project: project)
+        let truncated = max(ids.count, found.links?.count ?? 0) >= Self.queryLimit
+        guard let links = found.links else { return WorkQueryResult(items: items, truncated: truncated) }
+        let byNumber = Dictionary(items.map { ($0.number, $0) }, uniquingKeysWith: { first, _ in first })
+        return WorkQueryResult.tree(links: links, items: byNumber, truncated: truncated)
     }
 
     /// `<organization>/<project>/_workitems/edit/<number>`, in this
@@ -475,13 +555,8 @@ public struct AzureProjectsProvider: ProjectsProvider {
     }
 
     public func run(_ query: WorkQuerySummary) async throws -> [WorkItem] {
-        let (project, queryID) = try Self.split(query.id)
-        let workflow = workflow
-        return try await off { cli in
-            let result = try cli.decode(AzWiqlResult.self, project: project, path: "wit/wiql/\(AzureCLI.encode(queryID))")
-            let ids = result.ids
-            return try Self.read(ids, project: project, fields: Self.listFields, workflow: workflow, cli: cli)
-        }
+        let (project, found) = try await answer(to: query)
+        return try await readAll(found.ids, project: project)
     }
 }
 
@@ -528,5 +603,13 @@ enum AzureCommentFormat {
 
     static func markdown(_ html: String) -> String {
         RichBody.parse(html, webRoot: nil)?.markdown ?? AzureProjectsProvider.plainText(html)
+    }
+}
+
+extension WorkListScope {
+    /// The project a list is read in, when it is only one's.
+    var project: String? {
+        if case .container(let name) = self { return name }
+        return nil
     }
 }

@@ -110,9 +110,10 @@ public struct WorkAttachment: Hashable, Sendable, Identifiable {
     }
 }
 
-/// How many items a list read takes, and whether closed ones are in it.
+/// How a list is read: whether closed items are in it, and how many to take.
 public struct WorkListOptions: Hashable, Sendable {
-    /// The most items to read; nil lets the provider choose.
+    /// The most items one read takes; nil takes every one. Reading in pages
+    /// it is how many to show first, and the rest follow.
     public var limit: Int?
     public var includeClosed: Bool
 

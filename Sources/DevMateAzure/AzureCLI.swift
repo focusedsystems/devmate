@@ -83,7 +83,7 @@ public struct AzureCLI: Sendable {
                 throw AzureCLIError("A sign-in token is only sent to the organisation over https.")
             }
             return try Self.rest(method: method, address: address, body: body, contentType: contentType,
-                                 token: try tokenProvider(), timeout: timeout)
+                                 token: try tokenProvider(), timeout: timeout, organization: organization)
         }
         guard let executable else { throw AzureCLIError("The Azure CLI (az) is not installed.") }
         guard let result = ProcessRunner.run(executable, Self.arguments(method: method, url: address, body: body,
@@ -93,6 +93,7 @@ public struct AzureCLI: Sendable {
         }
         guard result.status == 0 else {
             let message = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
+            if AzurePace.isThrottling(message) { throw AzureThrottledError(retryAfter: AzurePace.defaultWait) }
             throw AzureCLIError(message.isEmpty ? "az failed (exit \(result.status))." : message)
         }
         return result.output
@@ -149,12 +150,13 @@ public struct AzureCLI: Sendable {
     private final class Reply: @unchecked Sendable {
         var data = Data()
         var status = 0
+        var retryAfter: TimeInterval?
         var failure: String?
     }
 
     /// One request over HTTPS with a bearer token. Blocks, like `az` does.
     static func rest(method: String, address: String, body: String?, contentType: String?, token: String,
-                     timeout: TimeInterval) throws -> String {
+                     timeout: TimeInterval, organization: String? = nil) throws -> String {
         guard let url = URL(string: address) else { throw AzureCLIError("That is not an address: \(address)") }
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method.uppercased()
@@ -169,6 +171,7 @@ public struct AzureCLI: Sendable {
         Self.tokenSession.dataTask(with: request) { data, response, error in
             reply.data = data ?? Data()
             reply.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            reply.retryAfter = AzurePace.seconds((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After"))
             reply.failure = error?.localizedDescription
             done.signal()
         }.resume()
@@ -178,9 +181,13 @@ public struct AzureCLI: Sendable {
         if let failure = reply.failure { throw AzureCLIError(failure) }
         let text = String(decoding: reply.data, as: UTF8.self)
         guard (200..<300).contains(reply.status) else {
+            if reply.status == 429 || (reply.status == 503 && reply.retryAfter != nil) {
+                throw AzureThrottledError(retryAfter: reply.retryAfter ?? AzurePace.defaultWait)
+            }
             if reply.status == 401 || reply.status == 203 { throw AzureCLIError("Azure DevOps needs you to sign in again.") }
             throw AzureCLIError(Self.message(in: text) ?? "Azure DevOps answered \(reply.status).")
         }
+        if let wait = reply.retryAfter, let organization { AzurePace.shared(for: organization).hold(for: wait) }
         return text.isEmpty ? "{}" : text
     }
 

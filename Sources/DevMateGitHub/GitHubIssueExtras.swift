@@ -91,7 +91,10 @@ extension GitHubCLI {
         var repository: Repository
     }
 
-    public func assignedIssues(limit: Int = 200) throws -> [GitHubIssue] {
+    /// The most results GitHub's search returns for one query.
+    public static let searchLimit = 1000
+
+    public func assignedIssues(limit: Int = GitHubCLI.searchLimit) throws -> [GitHubIssue] {
         let fields = "number,title,state,stateReason,author,labels,assignees,createdAt,updatedAt,closedAt,url,repository"
         let found = try decode([SearchIssue].self, ["search", "issues", "--assignee", "@me", "--owner", owner,
                                                    "--state", "open", "--limit", "\(limit)", "--json", fields])

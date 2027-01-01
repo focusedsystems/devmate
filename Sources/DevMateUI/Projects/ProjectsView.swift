@@ -127,10 +127,11 @@ public struct ProjectsView: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    ProjectsLoadFooter(isLoading: model.isLoading || model.isRunningQuery, loadedAt: model.loadedAt,
-                                       errors: model.loadErrors,
-                                       count: "\(model.visible.count) \(model.vocabulary.itemNoun.lowercased())s",
-                                       truncation: model.mode == .board ? model.boardTruncation : model.listTruncationNote)
+                    ProjectsLoadFooter(isLoading: model.isLoading || model.isRunningQuery || model.loadProgress != nil, loadedAt: model.loadedAt,
+                                       errors: model.readErrors,
+                                       count: "\(model.visible.count.formatted()) \(model.vocabulary.itemNoun.lowercased())s",
+                                       truncation: model.mode == .board ? model.boardTruncation : model.listTruncationNote,
+                                       progress: model.loadProgress)
                 }
             } trailing: {
                 WorkItemDetailView(model: model)

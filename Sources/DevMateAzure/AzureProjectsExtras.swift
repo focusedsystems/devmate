@@ -72,9 +72,6 @@ extension AzureProjectsProvider {
         }
     }
 
-    /// The most items one branch or one read of dependencies holds.
-    static let connectionLimit = 1000
-
     static func branchQuery(under number: Int) -> String {
         "SELECT [System.Id] FROM WorkItemLinks WHERE [Source].[System.Id] = \(number) "
             + "AND [System.Links.LinkType] = 'System.LinkTypes.Hierarchy-Forward' "
@@ -94,17 +91,14 @@ extension AzureProjectsProvider {
     }
 
     private static func linkQuery(_ query: String, cli: AzureCLI) throws -> AzWiqlResult {
-        try cli.decode(AzWiqlResult.self, project: nil, path: "wit/wiql", query: [("$top", "\(connectionLimit)")],
+        try cli.decode(AzWiqlResult.self, project: nil, path: "wit/wiql", query: [("$top", "\(queryLimit)")],
                        method: "POST", body: AzureJSON.text(["query": query]), contentType: "application/json")
     }
 
     public func descendants(of item: WorkItem) async throws -> [WorkItem]? {
-        let workflow = workflow, number = item.number
-        return try await off { cli in
-            let ids = try Self.linkQuery(Self.branchQuery(under: number), cli: cli).ids.filter { $0 != number }
-            return try Self.read(Array(ids.prefix(Self.connectionLimit)), project: nil, fields: Self.listFields,
-                                 workflow: workflow, cli: cli)
-        }
+        let number = item.number
+        let ids = try await paced { try Self.linkQuery(Self.branchQuery(under: number), cli: $0).ids }
+        return try await readAll(ids.filter { $0 != number }, project: nil)
     }
 
     public func dependencies() async throws -> WorkDependencies {

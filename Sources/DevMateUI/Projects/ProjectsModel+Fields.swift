@@ -98,11 +98,29 @@ extension ProjectsModel {
     /// Opens the New sheet filled in from an item.
     public func createNewAlike(_ item: WorkItem) { alikeDraft = AlikeDraft(value: WorkItemDraft(from: item)) }
 
-    /// Says a list stopped at its limit.
+    /// Says the host would not give the whole of the open list.
     var listTruncationNote: String? {
-        guard listTruncated else { return nil }
-        return "showing first \(configuration.listLimit.map(String.init) ?? "part")"
+        if mode == .mine, features.contains(.assignedItems) {
+            return assignedTruncated ? Self.truncationNote(assigned.count) : nil
+        }
+        return listTruncated && mode != .queries ? Self.truncationNote(items.count) : nil
     }
+
+    static func truncationNote(_ count: Int) -> String {
+        "the host lists only the first \(count.formatted())"
+    }
+
+    /// How far the open view's list has been read, while it is.
+    var loadProgress: WorkLoadProgress? {
+        switch mode {
+        case .mine: assignedProgress ?? listProgress
+        case .queries: nil
+        case .recent, .all, .board, .map: listProgress
+        }
+    }
+
+    /// What could not be read, for the footer.
+    var readErrors: [String] { loadErrors + assignedErrors.filter { !loadErrors.contains($0) } }
 
     /// Says the open board stopped at its limit.
     var boardTruncation: String? {
@@ -351,7 +369,12 @@ extension ProjectsModel {
     // MARK: Mine's figures
 
     /// The tiles' counts, from the signed-in person's open items.
-    public var tileStats: WorkItemStats { WorkItemStats(mineItems.filter(inHostFilter)) }
+    /// The assigned total is known before every item has been read.
+    public var tileStats: WorkItemStats {
+        var stats = WorkItemStats(mineItems.filter(inHostFilter))
+        if hostFilter == nil, let total = assignedProgress?.total { stats.raiseAssigned(to: total) }
+        return stats
+    }
 
     /// The items the widget strip counts: Mine's, before any tile narrows them.
     var widgetItems: [WorkItem] { mineItems.filter(inHostFilter).filter(\.isOpen) }
