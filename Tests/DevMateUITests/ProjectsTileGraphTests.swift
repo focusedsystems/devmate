@@ -107,4 +107,13 @@ final class ProjectsTileGraphTests: XCTestCase {
         XCTAssertGreaterThan(width("1,234,567,890"), width("7") + 40)
         XCTAssertLessThanOrEqual(width(String(repeating: "9", count: 200)), DevTileRow.mostForContent)
     }
+
+    func testALongLegendKeepsTheTilesPadding() {
+        let parts = (1...4).map { DevTileGraph.Segment("Example part \($0)", count: 1_000 * $0, color: .pink) }
+        let tile = DevMetricTile("Kinds", value: 10_000, graph: .segments(parts, chosen: nil) { _ in }) {}
+        func width(_ view: some View) -> CGFloat { NSHostingView(rootView: view.fixedSize()).fittingSize.width }
+        let needed = width(tile)
+        XCTAssertGreaterThan(needed, DevTileRow.mostForContent, "the legend has to be long enough to matter")
+        XCTAssertGreaterThanOrEqual(width(DevTileRow { tile }) + 0.5, needed)
+    }
 }

@@ -205,9 +205,14 @@ MainActor.assumeIsolated {
                                                                        .init("Small", count: 9, color: .teal)], chosen: nil) { _ in }) {}
                 DevMetricTile("Blocked", value: "–", spokenValue: "unknown", graph: .links([.init("Measure a start", help: "Measure a start") {}], more: 2)) {}
             }
+            DevTileRow {
+                DevMetricTile("Kinds", value: 10_000, graph: .segments((1...4).map { .init("Example part \($0)", count: 1_000 * $0, color: [.pink, .orange, .teal, .indigo][$0 - 1]) },
+                                                                       chosen: nil) { _ in }) {}
+                DevMetricTile("Used", value: "59.2M", graph: .bars(hours)) {}.devTileShare(weight: 20)
+            }
         }
         .tint(.pink).padding(12).frame(maxHeight: .infinity, alignment: .top).background(Color(nsColor: .windowBackgroundColor))
-        if let png = render(view, size: NSSize(width: 1200, height: 100), dark: dark, settle: {}) {
+        if let png = render(view, size: NSSize(width: 1200, height: 170), dark: dark, settle: {}) {
             try? png.write(to: outputDirectory.appendingPathComponent("tile-forms-\(dark ? "dark" : "light").png"))
         }
     }
