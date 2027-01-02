@@ -101,11 +101,12 @@ final class ProjectsTileGraphTests: XCTestCase {
     }
 
     func testARowAsksForWhatItsTilesNeed() {
-        func width(_ value: String) -> CGFloat {
-            NSHostingView(rootView: DevTileRow { DevMetricTile("Tokens", value: value) {} }.fixedSize()).fittingSize.width
+        func width(_ value: String, detail: String? = nil) -> CGFloat {
+            NSHostingView(rootView: DevTileRow { DevMetricTile("Tokens", value: value, detail: detail) {} }.fixedSize()).fittingSize.width
         }
         XCTAssertGreaterThan(width("1,234,567,890"), width("7") + 40)
-        XCTAssertLessThanOrEqual(width(String(repeating: "9", count: 200)), DevTileRow.mostForContent)
+        // A long name can be cut short, so it does not take the row.
+        XCTAssertEqual(width("7", detail: String(repeating: "name ", count: 60)), DevTileRow.mostForContent)
     }
 
     func testALongLegendKeepsTheTilesPadding() {
