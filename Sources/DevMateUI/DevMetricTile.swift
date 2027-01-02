@@ -303,11 +303,20 @@ public struct DevTileRow: Layout {
 
     public init(spacing: CGFloat = 8) { self.spacing = spacing }
 
+    /// What a tile's content asks for, up to the limit, but never less than
+    /// the parts that cannot be cut short, such as a legend, which would
+    /// otherwise run into the tile's edge.
+    private static func contentWidth(_ subview: LayoutSubview) -> CGFloat {
+        let wanted = subview.sizeThatFits(.unspecified).width
+        let least = subview.sizeThatFits(ProposedViewSize(width: 0, height: nil)).width
+        return max(min(mostForContent, wanted), least).rounded(.up)
+    }
+
     private func widths(_ subviews: Subviews, in width: CGFloat?) -> [CGFloat] {
         let shares = subviews.map { $0[Share.self] }
         let gaps = spacing * CGFloat(max(0, shares.count - 1))
         let minimums = zip(subviews, shares).map { subview, share in
-            share.minimum ?? min(Self.mostForContent, subview.sizeThatFits(.unspecified).width.rounded(.up))
+            share.minimum ?? Self.contentWidth(subview)
         }
         let least = minimums.reduce(0, +)
         let extra = max(0, (width ?? 0) - gaps - least)
